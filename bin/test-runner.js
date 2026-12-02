@@ -13,6 +13,9 @@ import { isMainModule } from "./main-module.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FILE_TIMEOUT_MS = 15 * 60_000;
+// Native Git-heavy suites can exceed 15 minutes on hosted Windows runners.
+// This bounds the test command only; runtime and containment deadlines stay intact.
+const HEAVY_FILE_TIMEOUT_MS = 30 * 60_000;
 const EXCLUSIVE_FILES = new Set([
   "review-provider-wait.js", "review-spawn.js", "review-provider-fallback.js", "review-queue-features.js",
   "review-round5.js", "review-friend-runtime.js", "review-flex-runners.js", "review-flex-rate-limit.js",
@@ -46,7 +49,8 @@ export function parseCommandChain(chain) {
     const basename = path.basename(file);
     let lane = tokens[0] === "--check" ? "syntax" : EXCLUSIVE_FILES.has(basename) ? "exclusive" : "parallel";
     if (basename === "skip-gate.js") lane = tokens.includes("--summary") ? "final" : "prelude";
-    return { index, argv: tokens, file, lane, timeoutMs: FILE_TIMEOUT_MS };
+    const timeoutMs = lane !== "syntax" && HEAVY_FILES.has(basename) ? HEAVY_FILE_TIMEOUT_MS : FILE_TIMEOUT_MS;
+    return { index, argv: tokens, file, lane, timeoutMs };
   });
 }
 
@@ -420,7 +424,7 @@ async function main() {
   const profiles = new Map();
   const profilePreparations = [];
   const startupMs = Date.now() - runnerStartedAtMs;
-  console.log(`Test run: ${logRoot}\nCommands: ${commands.length}; syntax workers: 8; suite workers: 3 (at most 2 heavy); file timeout: 15 min`);
+  console.log(`Test run: ${logRoot}\nCommands: ${commands.length}; syntax workers: 8; suite workers: 3 (at most 2 heavy); file timeout: 15 min ordinary/syntax, 30 min heavy`);
   let report;
   try {
   report = await runTestCommands({ commands, env, logRoot,

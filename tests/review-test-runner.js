@@ -110,7 +110,7 @@ test("canonical command inventory preserves every original argv and the grouped 
     assert.equal(commands.find(command => path.basename(command.file) === file && command.argv[0] !== "--check").lane, "exclusive", file);
   const autoIntegration = commands.find(command => path.basename(command.file) === "review-flex-auto-integrate.js" && command.argv[0] !== "--check");
   assert.equal(autoIntegration.lane, "exclusive");
-  assert.equal(autoIntegration.timeoutMs, 900_000);
+  assert.equal(autoIntegration.timeoutMs, 1_800_000);
   const autoSyntax = parseCommandChain("node --check tests/review-flex-auto-integrate.js")[0];
   assert.equal(autoSyntax.lane, "syntax");
   assert.equal(autoSyntax.timeoutMs, 900_000);

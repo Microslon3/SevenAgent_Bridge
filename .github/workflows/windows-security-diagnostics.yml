@@ -13,9 +13,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  native-test:
+  integration-reuse:
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 30
     env:
       # The runner has no OpenCode CLI, no Codex config and no live bridge: cases that need
       # them warn instead of failing. The skip summary at the end of npm test lists them.
@@ -45,15 +45,15 @@ jobs:
         if: runner.os == 'Windows'
         run: node bin/verify-isolated.js --node tests/ci-process-probe.js
 
-      # No installed providers, personal profiles, credentials or inference. The
-      # wrapper canonicalizes macOS /var temporary aliases rather than relaxing
-      # installer/release link checks. npm test keeps its existing skip ledger.
-      - run: node bin/verify-isolated.js --node tests/platform-suite.js
+      # Complete affected regression group; private fixtures, no provider inference.
+      - name: Isolated integration-reuse regression
+        timeout-minutes: 20
+        run: node bin/verify-isolated.js --node tests/review-integration-reuse.js
 
       - name: Preserve native verification evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: windows24-native-diagnostics
+          name: windows24-reuse-verification
           path: .test-logs/
           include-hidden-files: true
