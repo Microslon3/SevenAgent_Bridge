@@ -100,6 +100,12 @@ database. Dependency installation retains `--ignore-scripts`. An advisory scan
 finds known published issues; a zero count does not establish that software is
 free of vulnerabilities.
 
+The macOS matrix uses the standard `macos-26-intel` runner after two ARM jobs in
+the initial run were cancelled because GitHub could not allocate a hosted runner.
+The Windows/Linux/macOS and Node-version matrix remains; these macOS results
+describe Intel execution. GitHub lists the supported standard runner labels in
+its [runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+
 ## Verification
 
 Focused local regression commands:

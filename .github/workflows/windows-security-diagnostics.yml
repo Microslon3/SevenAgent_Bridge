@@ -13,31 +13,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  self-test:
+  native-test:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     env:
+      # The runner has no OpenCode CLI, no Codex config and no live bridge: cases that need
+      # them warn instead of failing. The skip summary at the end of npm test lists them.
       CODEX_TEST_ALLOW_REQUIRED_SKIPS: "1"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24.x
           cache: npm
+
+      # Several suites create commits in temporary repositories.
       - name: Configure git identity
         run: |
           git config --global user.name "ci"
           git config --global user.email "ci@example.invalid"
           git config --global core.autocrlf false
+
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Isolated server self-test
-        run: node bin/verify-isolated.js --node tests/server-self-test.js
-      - name: Preserve diagnostic evidence
+
+      - run: npm run test:platform
+
+      - name: Verify isolated Windows process inspection
+        if: runner.os == 'Windows'
+        run: node bin/verify-isolated.js --node tests/ci-process-probe.js
+
+      # No installed providers, personal profiles, credentials or inference. The
+      # wrapper canonicalizes macOS /var temporary aliases rather than relaxing
+      # installer/release link checks. npm test keeps its existing skip ledger.
+      - run: node bin/verify-isolated.js --node tests/platform-suite.js
+
+      - name: Preserve native verification evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: windows-self-test-diagnostics
+          name: windows24-native-diagnostics
           path: .test-logs/
           include-hidden-files: true
