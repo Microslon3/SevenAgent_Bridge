@@ -16,7 +16,8 @@ const ROOT = path.resolve(path.dirname(SCRIPT), "..");
 
 // This test file doubles as a disposable MCP peer. No provider CLI or auth is used.
 if (process.env.BRIDGE_SMOKE_FIXTURE_HEALTH !== undefined) {
-  await writeFile(process.env.BRIDGE_SMOKE_FIXTURE_STARTED, "started");
+  const mutablePaths = ["CODEX_OPENCODE_STATE_DIR", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"];
+  await writeFile(process.env.BRIDGE_SMOKE_FIXTURE_STARTED, JSON.stringify(Object.fromEntries(mutablePaths.map(name => [name, process.env[name]]))));
   const server = new McpServer({ name: "smoke-regression-fixture", version: "1.0.0" });
   server.registerTool("get_opencode_bridge_status", { inputSchema: { cwd: z.string() } }, async () => ({
     isError: process.env.BRIDGE_SMOKE_FIXTURE_HEALTH_ERROR === "true",
@@ -54,7 +55,9 @@ if (process.env.BRIDGE_SMOKE_FIXTURE_HEALTH !== undefined) {
       await mkdir(path.join(root, "lib"));
       await writeFile(path.join(root, "lib", "fixture.js"), "// pinned fixture\n");
       const digest = await libDigest(root);
-      const env = { CODEX_OPENCODE_STATE_DIR: path.join(root, "state"),
+      const mutablePaths = { CODEX_OPENCODE_STATE_DIR: path.join(root, "state"), XDG_DATA_HOME: path.join(root, "data"),
+        XDG_STATE_HOME: path.join(root, "xdg-state"), XDG_CACHE_HOME: path.join(root, "cache") };
+      const env = { ...mutablePaths,
         BRIDGE_SMOKE_FIXTURE_HEALTH: health, BRIDGE_SMOKE_FIXTURE_HEALTH_ERROR: String(healthError),
         BRIDGE_SMOKE_FIXTURE_RUN_ERROR: String(runError), BRIDGE_SMOKE_FIXTURE_REPLY: reply,
         BRIDGE_SMOKE_FIXTURE_CALL: call, BRIDGE_SMOKE_FIXTURE_REQUEST: requestFile,
@@ -84,7 +87,7 @@ if (process.env.BRIDGE_SMOKE_FIXTURE_HEALTH !== undefined) {
       const called = await readFile(call, "utf8").catch(error => { if (error.code === "ENOENT") return ""; throw error; });
       const didStart = await readFile(started, "utf8").catch(error => { if (error.code === "ENOENT") return ""; throw error; });
       const request = await readFile(requestFile, "utf8").then(JSON.parse).catch(error => { if (error.code === "ENOENT") return null; throw error; });
-      return { exit, report, called, didStart, request, stderr };
+      return { exit, report, called, didStart, request, stderr, mutablePaths };
     } finally { await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
   }
 
@@ -94,6 +97,22 @@ if (process.env.BRIDGE_SMOKE_FIXTURE_HEALTH !== undefined) {
     assert.equal(report.ok, true);
     assert.equal(report.health.ok, true);
     assert.equal(called, "");
+  });
+
+  test("isolated health starts the MCP peer with disposable queue and OpenCode data paths", { timeout: 30_000 }, async () => {
+    const result = await smoke({ extraArgs: ["--isolated-state"] });
+    assert.equal(result.exit, 0, result.stderr);
+    assert.equal(result.report.ok, true);
+    assert.equal(result.called, "");
+    const peerPaths = JSON.parse(result.didStart);
+    for (const [name, configured] of Object.entries(result.mutablePaths)) {
+      assert.ok(path.isAbsolute(peerPaths[name]), name);
+      assert.notEqual(peerPaths[name], configured, name);
+    }
+    const inference = await smoke({ healthOnly: false, extraArgs: ["--isolated-state"] });
+    assert.equal(inference.exit, 1);
+    assert.match(inference.stderr, /--isolated-state requires --health-only/);
+    assert.equal(inference.didStart, "");
   });
 
   test("unhealthy, ambiguous and MCP-error health never pass or launch a job", { timeout: 60_000 }, async () => {

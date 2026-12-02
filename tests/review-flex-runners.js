@@ -464,6 +464,10 @@ test("Q-012: a codex writer completes in its worktree with changed files, usage 
   assert.equal(record.env.FLEX_RUNNER_API_TOKEN, null);
   assert.equal(record.workerProfileConfig.includes("secret-value"), false, "a filtered bridge environment secret is neither copied into the worker config nor forwarded to the child");
   assert.match(record.workerProfileConfig, /enabled = false/);
+  const mcpOverride = record.args.find((arg) => arg.startsWith("mcp_servers="));
+  assert.ok(mcpOverride, "disabled MCP IDs are enforced after trusted project configuration");
+  assert.equal(record.args[record.args.indexOf(mcpOverride) - 1], "-c");
+  assert.match(mcpOverride, /"filtered-secret"\s*=\s*\{\s*enabled\s*=\s*false\s*\}/);
   assert.equal(record.env.OPENCODE_CONFIG_CONTENT, null);
   assert.equal(record.env.CODEX_OPENCODE_EXTERNAL_RUNNERS, null);
   assert.equal(existsSync(nodePath.join(codexHome, `${record.codexProfile}.config.toml`)), false, "the per-run profile is removed when the worker exits");

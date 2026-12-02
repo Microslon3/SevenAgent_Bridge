@@ -2,8 +2,8 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -14,7 +14,7 @@ import { recordCliFailure, redactCliText } from "./ops-log.js";
 import { renderSkills, hashContent, SKILL_PACKAGE_VERSION, selectStandaloneDelegates } from "./skill-package.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const USAGE = "node bin/setup.js [--yes] [--dry-run] [--client auto|codex|claude|both|cursor|<comma-separated clients>] [--skip-claude-code] [--profile pure|gemini] [--v2-plugin-package-root <absolute-npm-prefix>] [--opencode-data-home <dir>] [--opencode-state-home <dir>] [--opencode-executable <absolute-native-path>] [--runtime-dir <dir>] [--state-dir <dir>] [--codex-home <dir>] [--claude-config <file>] [--cursor-config <file>] [--cursor-home <dir>] [--provider-limit N] [--skills] [--workers opencode,codex,pi] [--pi-safety deny|unsandboxed-worktree] [--delegates opencode,codex,pi|none] [--standalone-delegates all|<keys>|none] [--self-test]";
+const USAGE = "node bin/setup.js [--project-dir <absolute-directory>] [--yes] [--dry-run] [--client auto|codex|claude|both|cursor|<comma-separated clients>] [--skip-claude-code] [--profile pure|gemini] [--v2-plugin-package-root <absolute-npm-prefix>] [--opencode-data-home <dir>] [--opencode-state-home <dir>] [--opencode-executable <absolute-native-path>] [--runtime-dir <dir>] [--state-dir <dir>] [--codex-home <dir>] [--claude-config <file>] [--cursor-config <file>] [--cursor-home <dir>] [--provider-limit N] [--skills] [--workers opencode,codex,pi] [--pi-safety deny|unsandboxed-worktree] [--delegates opencode,codex,pi|none] [--standalone-delegates all|<keys>|none] [--self-test]";
 requireSelfTestRun(import.meta.url);
 // The OpenCode version the managed profiles were reviewed and tested on (the Gemini
 // profile's plugin manifest pins exactly this one).
@@ -22,10 +22,17 @@ const OPENCODE_PINNED_VERSION = "1.18.32";
 const OPENCODE_V2_PINNED_VERSION = "2.2.2";
 const OPENCODE_V2_PLUGIN = "@cortexkit/opencode-antigravity-auth@3.0.19";
 const OPENCODE_V2_GEMINI_MODEL = "google/antigravity-gemini-3.8-flash@high";
+const PROJECT_USER_ENV = ["CODEX_OPENCODE_MODEL_ALLOWLIST", "CODEX_OPENCODE_REQUIRE_RUNTIME_MODEL_EVIDENCE",
+  "CODEX_OPENCODE_PASSTHROUGH_ENV", "CODEX_OPENCODE_ALLOW_SENSITIVE_ENV"];
+const PROJECT_SUBPROCESS_ENV = new Set(["COMSPEC", "LANG", "LC_ALL", "LC_CTYPE", "NO_COLOR", "PATH", "PATHEXT", "SYSTEMROOT", "TZ", "WINDIR"]);
+
+function isFullyQualifiedProjectPath(value, paths = path) {
+  return paths.isAbsolute(value) && (paths.sep !== "\\" || paths.parse(value).root.length > 1);
+}
 
 function parseArguments(argv, env = process.env) {
   const options = { yes: false, dryRun: false, skipClaudeCode: false, client: "auto", profile: "pure", providerLimit: 2, selfTest: false };
-  const valued = { "--client": "client", "--profile": "profile", "--runtime-dir": "runtimeDir", "--state-dir": "stateDir", "--codex-home": "codexHome", "--claude-config": "claudeConfigPath", "--cursor-config": "cursorConfigPath", "--cursor-home": "cursorHome", "--provider-limit": "providerLimit", "--host-home": "hostHome", "--claude-home": "claudeHome", "--delegates": "delegates", "--standalone-delegates": "standaloneDelegates", "--workers": "workers", "--pi-safety": "piSafety", "--v2-plugin-package-root": "v2PluginPackageRoot", "--opencode-data-home": "opencodeDataHome", "--opencode-state-home": "opencodeStateHome" };
+  const valued = { "--project-dir": "projectDir", "--client": "client", "--profile": "profile", "--runtime-dir": "runtimeDir", "--state-dir": "stateDir", "--codex-home": "codexHome", "--claude-config": "claudeConfigPath", "--cursor-config": "cursorConfigPath", "--cursor-home": "cursorHome", "--provider-limit": "providerLimit", "--host-home": "hostHome", "--claude-home": "claudeHome", "--delegates": "delegates", "--standalone-delegates": "standaloneDelegates", "--workers": "workers", "--pi-safety": "piSafety", "--v2-plugin-package-root": "v2PluginPackageRoot", "--opencode-data-home": "opencodeDataHome", "--opencode-state-home": "opencodeStateHome" };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--opencode-executable") {
@@ -43,6 +50,31 @@ function parseArguments(argv, env = process.env) {
     else if (arg === "--help" || arg === "-h") options.help = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
+  const home = (process.platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME) || homedir();
+  if (options.projectDir !== undefined) {
+    if (!isFullyQualifiedProjectPath(options.projectDir)) throw new Error("--project-dir requires a fully qualified absolute directory.");
+    options.projectDir = path.resolve(options.projectDir);
+    const conflictingFlags = ["--runtime-dir", "--state-dir", "--codex-home", "--host-home", "--claude-config", "--claude-home",
+      "--cursor-config", "--cursor-home", "--opencode-data-home", "--opencode-state-home", "--v2-plugin-package-root"];
+    const conflict = conflictingFlags.find(flag => options[valued[flag]] !== undefined);
+    if (conflict) throw new Error(`--project-dir sets local paths and cannot be combined with ${conflict}.`);
+    if (argv.includes("--client") && options.client !== "codex") throw new Error("--project-dir supports only --client codex.");
+    if (options.profile !== "pure") throw new Error("--project-dir supports only --profile pure.");
+    if ((options.workers || "opencode").split(",").some(name => name !== "opencode")
+      || (options.delegates !== "none" && (options.delegates || "opencode").split(",").some(name => name !== "opencode"))) {
+      throw new Error("--project-dir supports only the OpenCode worker and bridge delegate.");
+    }
+    if (options.standaloneDelegates !== undefined && options.standaloneDelegates !== "none") {
+      throw new Error("--project-dir cannot install standalone delegates.");
+    }
+    const codexHome = path.join(options.projectDir, ".codex");
+    if (!path.relative(home, options.projectDir) || !path.relative(env.CODEX_HOME || path.join(home, ".codex"), codexHome)) {
+      throw new Error("--project-dir must not use the global Codex or user home configuration.");
+    }
+    options.codexHome = codexHome;
+    options.client = "codex";
+    if (!options.providerLimitExplicit) options.providerLimit = 1;
+  }
   if (!["pure", "gemini"].includes(options.profile)) throw new Error("--profile must be pure or gemini.");
   if (options.v2PluginPackageRoot && !path.isAbsolute(options.v2PluginPackageRoot)) throw new Error("--v2-plugin-package-root requires an absolute npm-prefix directory.");
   if (options.v2PluginPackageRoot) options.v2PluginPackageRoot = path.resolve(options.v2PluginPackageRoot);
@@ -59,10 +91,14 @@ function parseArguments(argv, env = process.env) {
   }
   options.providerLimit = Number(options.providerLimit);
   if (!Number.isSafeInteger(options.providerLimit) || options.providerLimit < 1 || options.providerLimit > 32) throw new Error("--provider-limit must be an integer from 1 to 32.");
-  const home = (process.platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME) || homedir();
   options.codexHome = path.resolve(options.codexHome || env.CODEX_HOME || path.join(home, ".codex"));
   options.runtimeDir = path.resolve(options.runtimeDir || path.join(options.codexHome, "opencode-bridge-runtime"));
   options.stateDir = path.resolve(options.stateDir || path.join(options.codexHome, "codex-opencode-mcp"));
+  if (options.projectDir) {
+    options.opencodeDataHome = path.join(options.stateDir, "opencode-data");
+    options.opencodeStateHome = path.join(options.stateDir, "opencode-state");
+    options.opencodeCacheHome = path.join(options.stateDir, "opencode-cache");
+  }
   options.claudeConfigPath = path.resolve(options.claudeConfigPath || path.join(env.CLAUDE_CONFIG_DIR || home, ".claude.json"));
   options.configPath = path.join(options.codexHome, "config.toml");
   options.hostHome = path.resolve(options.hostHome || home);
@@ -144,7 +180,35 @@ function selectClients(choice, found) {
   return wanted;
 }
 
-function preflight(options, { env, log, commands = {}, run = runCommand, nodeVersion = process.versions.node }) {
+function projectSubprocessEnvironment(baseEnv, root, stateDir) {
+  const env = {};
+  for (const [name, value] of Object.entries(baseEnv || {})) {
+    const key = name.toUpperCase();
+    if (PROJECT_SUBPROCESS_ENV.has(key)) env[key] = value;
+  }
+  return { ...env, HOME: root, USERPROFILE: root, TEMP: root, TMP: root, TMPDIR: root,
+    APPDATA: path.join(root, "appdata"), LOCALAPPDATA: path.join(root, "localappdata"), CODEX_HOME: path.join(root, "codex"),
+    XDG_CONFIG_HOME: path.join(root, "config"), XDG_DATA_HOME: path.join(root, "data"),
+    XDG_STATE_HOME: path.join(root, "state"), XDG_CACHE_HOME: path.join(root, "cache"), OPENCODE_TEST_HOME: root,
+    OPENCODE_DISABLE_PROJECT_CONFIG: "true", OPENCODE_CONFIG_PROJECT_DISABLE: "true", OPENCODE_DISABLE_AUTOUPDATE: "true",
+    GIT_CONFIG_GLOBAL: path.join(root, "gitconfig"), GIT_CONFIG_SYSTEM: path.join(root, "gitconfig-system"),
+    GIT_CONFIG_NOSYSTEM: "1", GIT_TEMPLATE_DIR: "", GIT_TERMINAL_PROMPT: "0",
+    ...(stateDir ? { CODEX_OPENCODE_STATE_DIR: stateDir } : {}) };
+}
+
+function preflight(options, dependencies) {
+  if (!options.projectDir) return checkPrerequisites(options, dependencies);
+  // Both clients can create files even on --version. A disposable home keeps the
+  // destination untouched until setup is approved and avoids the operator's auth.
+  const probe = mkdtempSync(path.join(tmpdir(), "bridge-project-probe-"));
+  try {
+    const opencodeExecutable = options.opencodeExecutable || dependencies.env?.CODEX_OPENCODE_EXECUTABLE;
+    const env = projectSubprocessEnvironment(dependencies.env, probe);
+    return checkPrerequisites({ ...options, opencodeExecutable }, { ...dependencies, env });
+  } finally { rmSync(probe, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+}
+
+function checkPrerequisites(options, { env, log, commands = {}, run = runCommand, nodeVersion = process.versions.node }) {
   let ok = versionAtLeast(nodeVersion, [22, 13, 0]);
   log(`node: ${ok ? "ok" : "wrong version"} (${nodeVersion}); required >=22.13.0${ok ? "" : "; install: https://nodejs.org/"}`);
   const found = {};
@@ -156,13 +220,15 @@ function preflight(options, { env, log, commands = {}, run = runCommand, nodeVer
       : `OpenCode ${OPENCODE_PINNED_VERSION} or newer for V1, or exactly OpenCode ${OPENCODE_V2_PINNED_VERSION} for V2: https://opencode.ai/docs/`;
   const hints = { git: "https://git-scm.com/downloads", opencode: openCodeHint, codex: "npm install -g @openai/codex", claude: "https://code.claude.com/docs/en/setup" };
   // B-176: no Python: the TOML entry is read in-process (bin/fresh-healthcheck.js).
-  for (const name of ["git", "opencode", ...(options.client !== "cursor" || options.workers?.includes("codex") || options.delegates?.includes("codex") ? ["codex", "claude"] : [])]) {
+  const clientProbes = options.projectDir ? ["codex"]
+    : options.client !== "cursor" || options.workers?.includes("codex") || options.delegates?.includes("codex") ? ["codex", "claude"] : [];
+  for (const name of ["git", "opencode", ...clientProbes]) {
     found[name] = Object.hasOwn(commands, name) ? commands[name] : findCommand(name === "opencode"
       ? options.opencodeExecutable || env.CODEX_OPENCODE_EXECUTABLE || name : name, env);
     // OpenCode eagerly mkdirs <XDG_CONFIG_HOME>/opencode even for --version.
     // In a dry run use the checkout's already-existing opencode directory, so
     // probing its version cannot create the planned runtime as a side effect.
-    const probeEnv = name === "opencode" && options.dryRun ? { ...env, XDG_CONFIG_HOME: ROOT } : env;
+    const probeEnv = name === "opencode" && options.dryRun && !options.projectDir ? { ...env, XDG_CONFIG_HOME: ROOT } : env;
     const result = run(found[name], ["--version"], probeEnv);
     const output = `${result.stdout || ""}${result.stderr || ""}`.trim();
     const version = /\bv?(\d+\.\d+\.\d+)\b/.exec(output)?.[1];
@@ -215,7 +281,7 @@ function preflight(options, { env, log, commands = {}, run = runCommand, nodeVer
   }
   // Auth commands may refresh local credentials. A dry run never runs them.
   let needsAuth = false;
-  if (ok) for (const [name, args] of [["codex", ["login", "status"]], ["opencode", ["auth", "list"]], ["claude", ["auth", "status"]]]) {
+  if (ok && !options.projectDir) for (const [name, args] of [["codex", ["login", "status"]], ["opencode", ["auth", "list"]], ["claude", ["auth", "status"]]]) {
     if (!found[name] || (name !== "opencode" && !clients[name])) continue;
     if (name === "opencode" && options.profile === "gemini" && found.openCodeMajor === "2") {
       needsAuth = true;
@@ -269,9 +335,57 @@ async function confirm() {
   finally { rl.close(); }
 }
 
+function projectEntryHash(entry) {
+  const managed = structuredClone(entry);
+  delete managed.env_vars;
+  for (const key of PROJECT_USER_ENV) delete managed.env?.[key];
+  return hashContent(JSON.stringify(managed, (_key, value) => typeof value === "bigint" ? value.toString() : value));
+}
+
+async function verifyProjectSetup(options, { commands, baseEnv, log, healthRun = runCommand }) {
+  const fixture = await mkdtemp(path.join(tmpdir(), "bridge-project-verification-"));
+  try {
+    const env = projectSubprocessEnvironment(baseEnv, fixture, options.stateDir);
+    const repo = path.join(fixture, "repo");
+    const initialized = runCommand(commands.git, ["init", "-q", repo], env);
+    if (initialized.error || initialized.status !== 0) {
+      throw new Error(`Setup Git verification failed: ${initialized.stderr || initialized.error?.message || initialized.status}`);
+    }
+    const node = { command: process.execPath, args: [] };
+    const doctor = runCommand(node, [path.join(ROOT, "bin", "daily-doctor.js"), "--setup-check", "--config", options.configPath, "--cwd", repo], env);
+    log(`${doctor.stdout || ""}${doctor.stderr || ""}`.trim());
+    if (doctor.error || doctor.status !== 0) throw new Error("Setup verification failed; inspect doctor evidence.");
+    const smoke = healthRun(node, [path.join(ROOT, "bin", "live-smoke.js"), "--health-only", "--isolated-state", "--config", options.configPath], env);
+    log(`${smoke.stdout || ""}${smoke.stderr || ""}`.trim());
+    if (smoke.error || smoke.status !== 0) throw new Error("Setup verification failed; inspect health evidence.");
+  } finally { await rm(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+}
+
 async function runSetup(options, dependencies = {}) {
   const log = dependencies.log || ((line) => process.stdout.write(`${line}\n`));
-  const env = { ...(dependencies.env || process.env), CODEX_HOME: options.codexHome, CLAUDE_CONFIG_DIR: path.dirname(options.claudeConfigPath), XDG_CONFIG_HOME: options.runtimeDir };
+  const projectMode = Boolean(options.projectDir);
+  const transactional = projectMode || options.packageSkills;
+  const baseEnv = dependencies.env || process.env;
+  const env = projectMode ? baseEnv : {
+    ...baseEnv, CODEX_HOME: options.codexHome, CLAUDE_CONFIG_DIR: path.dirname(options.claudeConfigPath), XDG_CONFIG_HOME: options.runtimeDir,
+  };
+  const { runSync, assertNoLinkedComponents } = await import("./sync-managed-runtime.js");
+  if (projectMode) {
+    await assertNoLinkedComponents(options.projectDir);
+    const project = await stat(options.projectDir).catch(error => { if (error.code === "ENOENT" || error.code === "ENOTDIR") return null; throw error; });
+    if (!project?.isDirectory()) throw new Error("--project-dir must be an existing directory.");
+    const userLocations = [[options.hostHome, options.projectDir],
+      [baseEnv.CODEX_HOME || path.join(options.hostHome, ".codex"), options.codexHome]];
+    if (options.packageSkills) userLocations.push([path.join(options.hostHome, ".agents", "skills"), path.join(options.projectDir, ".agents", "skills")]);
+    for (const [userPath, destination] of userLocations) {
+      const canonical = await realpath(userPath).catch(error => { if (error.code === "ENOENT" || error.code === "ENOTDIR") return null; throw error; });
+      if (canonical && !path.relative(canonical, destination)) throw new Error("--project-dir must not use the global Codex or user home configuration.");
+    }
+    const openCodeHomes = [options.opencodeDataHome, options.opencodeStateHome, options.opencodeCacheHome];
+    for (const file of [options.configPath, options.runtimeDir, ...openCodeHomes.map(home => path.join(home, "opencode"))]) {
+      await assertNoLinkedComponents(file);
+    }
+  }
   const checked = dependencies.checked || preflight(options, { ...dependencies, env, log });
   if (!checked.ok) return 1;
   const { assertNoPendingSetup, applySetupChanges } = await import("./setup-transaction.js");
@@ -279,7 +393,7 @@ async function runSetup(options, dependencies = {}) {
   // writing anything, not only the public --skills installer.
   await assertNoPendingSetup(options.stateDir);
   const { clientToolTimeoutSeconds, rewriteCodexConfig, rewriteClaudeConfig, repinnableLibSha256, repinnableServerSha256, syncClaudeCodeEntry, replaceConfigAtomically } = await import("./release-activate.js");
-  const { runSync, assertNoLinkedComponents } = await import("./sync-managed-runtime.js");
+  const { parse: parseToml, stringify: stringifyToml } = await import("smol-toml");
   const { resolvePluginManifestEntryPath } = await import("./plugin-manifest-paths.js");
   const { createHash } = await import("node:crypto");
   const hash = (content) => createHash("sha256").update(content).digest("hex");
@@ -306,6 +420,7 @@ async function runSetup(options, dependencies = {}) {
     XDG_CONFIG_HOME: options.runtimeDir,
     ...(options.opencodeDataHome ? { XDG_DATA_HOME: options.opencodeDataHome } : {}),
     ...(options.opencodeStateHome ? { XDG_STATE_HOME: options.opencodeStateHome } : {}),
+    ...(options.opencodeCacheHome ? { XDG_CACHE_HOME: options.opencodeCacheHome } : {}),
     CODEX_OPENCODE_AGENT_DIR: path.join(runtime, "agents"),
     CODEX_OPENCODE_SKILL_DIR: path.join(runtime, "skills"),
     CODEX_OPENCODE_STATE_DIR: options.stateDir,
@@ -321,6 +436,7 @@ async function runSetup(options, dependencies = {}) {
     CODEX_OPENCODE_EXPECTED_SERVER_SHA256: await repinnableServerSha256(path.join(ROOT, "server.js")),
     ...(libSha256 ? { CODEX_OPENCODE_EXPECTED_LIB_SHA256: libSha256 } : {}),
     ...(expectedReleaseManifestSha256 ? { CODEX_OPENCODE_EXPECTED_RELEASE_MANIFEST_SHA256: expectedReleaseManifestSha256 } : {}),
+    ...(projectMode ? { CODEX_OPENCODE_EXTERNAL_RUNNERS: "", CODEX_OPENCODE_AUTO_INTEGRATE: "false", CODEX_OPENCODE_BUILDER_MODEL_FALLBACK: "false" } : {}),
     ...(options.workers?.some(name => name !== "opencode") ? {
       CODEX_OPENCODE_EXTERNAL_RUNNERS: options.workers.filter(name => name !== "opencode").join(","),
     } : {}),
@@ -329,7 +445,7 @@ async function runSetup(options, dependencies = {}) {
   const files = [];
   const manifestPath = path.join(options.stateDir, "installation-manifest.json");
   let previousManifest = null;
-  if (options.packageSkills) {
+  if (transactional) {
     await assertNoLinkedComponents(manifestPath);
     const text = await optionalText(manifestPath);
     if (text !== null) {
@@ -348,7 +464,7 @@ async function runSetup(options, dependencies = {}) {
     planned.set(key, { file, content, kind });
     await assertNoLinkedComponents(file);
     const before = await optionalText(file);
-    if (options.packageSkills && !["codex", "claude", "cursor", "manifest"].includes(kind) && before !== null && before !== content) {
+    if (transactional && !["codex", "claude", "cursor", "manifest"].includes(kind) && before !== null && before !== content) {
       const owned = previousManifest?.files.find(entry => entry.file === file);
       if (!owned || owned.sha256 !== hashContent(before)) throw new Error(`User-modified or unowned installation conflict: ${file}; preserve it and choose a separate destination or review it manually.`);
     }
@@ -357,10 +473,11 @@ async function runSetup(options, dependencies = {}) {
   let managedConfig = await readFile(path.join(source, "opencode.jsonc"), "utf8");
   let v2Plugin = null;
   let v2SettingsContent = "";
-  if (checked.commands?.openCodeMajor === "2") {
+  const isV2 = checked.commands?.openCodeMajor === "2";
+  if (projectMode || isV2) {
     const parsed = JSON.parse(managedConfig);
     delete parsed.plugin;
-    parsed.plugins = [];
+    if (isV2) parsed.plugins = [];
     if (options.profile === "gemini") {
       const { inspectV2PluginPackageRoot } = await import("../lib/v2-plugin-package.js");
       v2Plugin = await inspectV2PluginPackageRoot(options.v2PluginPackageRoot, OPENCODE_V2_PLUGIN);
@@ -372,7 +489,7 @@ async function runSetup(options, dependencies = {}) {
       parsed.plugins = [v2Plugin.packageRoot];
     }
     // V2 has more built-in tools; deny unknown actions unless the managed role grants them.
-    parsed.permission = { "*": "deny", read: "allow", glob: "allow", grep: "allow", skill: "allow" };
+    if (isV2) parsed.permission = { "*": "deny", read: "allow", glob: "allow", grep: "allow", skill: "allow" };
     managedConfig = JSON.stringify(parsed, null, 2) + "\n";
   }
   await addFile(path.join(runtime, "opencode.jsonc"), managedConfig);
@@ -449,10 +566,21 @@ async function runSetup(options, dependencies = {}) {
     log(`V2 Gemini profile: ${OPENCODE_V2_PLUGIN}; package tree, config, settings, agents and skills are hash-pinned. Complete Antigravity pool browser login in this isolated profile before Gemini inference.`);
   }
   const original = await optionalText(options.configPath);
-  if (checked.commands?.openCodeMajor === "2" && original !== null) {
+  let projectEntry;
+  if (projectMode && original !== null) {
+    try { projectEntry = parseToml(original, { integersAsBigInt: "asNeeded" }).mcp_servers?.opencode; }
+    catch { throw new Error(`Could not parse the existing project Codex config as TOML: ${options.configPath}`); }
+  }
+  const ownedProjectEntry = projectEntry !== undefined && previousManifest?.projectMcpEntrySha256 === projectEntryHash(projectEntry);
+  if (ownedProjectEntry) {
+    for (const key of PROJECT_USER_ENV) {
+      if (typeof projectEntry.env?.[key] === "string") bridgeEnv[key] = projectEntry.env[key];
+    }
+    if (!options.providerLimitExplicit) bridgeEnv.CODEX_OPENCODE_PROVIDER_CONCURRENCY_LIMIT = projectEntry.env.CODEX_OPENCODE_PROVIDER_CONCURRENCY_LIMIT;
+  }
+  if (!projectMode && checked.commands?.openCodeMajor === "2" && original !== null) {
     try {
-      const { parse } = await import("smol-toml");
-      const priorEnv = parse(original)?.mcp_servers?.opencode?.env || {};
+      const priorEnv = parseToml(original)?.mcp_servers?.opencode?.env || {};
       if (priorEnv.CODEX_OPENCODE_CLI_MAJOR === "2") {
         for (const name of ["XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]) {
           if (typeof priorEnv[name] === "string" && path.isAbsolute(priorEnv[name])) bridgeEnv[name] = priorEnv[name];
@@ -474,12 +602,25 @@ async function runSetup(options, dependencies = {}) {
   }
   const timeout = clientToolTimeoutSeconds(bridgeEnv);
   log(`tool_timeout_sec = ${timeout} (provider wait + longest agent + validation + 5 min)`);
-  const entryText = ["[mcp_servers.opencode]", `command = ${JSON.stringify(process.execPath)}`,
+  const entryText = projectMode ? stringifyToml({ mcp_servers: { opencode: {
+    command: process.execPath, args: [path.join(ROOT, "server.js")], cwd: options.projectDir,
+    startup_timeout_sec: 120, tool_timeout_sec: timeout,
+    ...(projectEntry?.env_vars === undefined ? {} : { env_vars: projectEntry.env_vars }), env: bridgeEnv,
+  } } }) + "\n" : ["[mcp_servers.opencode]", `command = ${JSON.stringify(process.execPath)}`,
     `args = [${JSON.stringify(path.join(ROOT, "server.js"))}]`, "startup_timeout_sec = 120", `tool_timeout_sec = ${timeout}`, "",
     "[mcp_servers.opencode.env]", ...Object.entries(bridgeEnv).map(([key, value]) => `${key} = ${JSON.stringify(value)}`), ""].join("\n");
-  const rewritten = rewriteCodexConfig(original || "", entryText);
-  await addFile(options.configPath, rewritten.text, "codex");
-  const { codex: useCodex, claude: useClaude, cursor: useCursor } = checked.clients;
+  let rewritten;
+  try { rewritten = rewriteCodexConfig(original || "", entryText); }
+  catch (error) {
+    if (!projectMode) throw error;
+    throw new Error(`Could not update [mcp_servers.opencode] while preserving the existing project TOML: ${options.configPath}`);
+  }
+  const unchangedProjectEntry = projectEntry !== undefined && isDeepStrictEqual(projectEntry, rewritten.entry);
+  if (projectEntry !== undefined && !unchangedProjectEntry && !ownedProjectEntry) {
+    throw new Error(`Existing [mcp_servers.opencode] conflict in ${options.configPath}; preserve it and review the project entry before retrying setup.`);
+  }
+  await addFile(options.configPath, unchangedProjectEntry ? original : rewritten.text, "codex");
+  const { codex: useCodex, claude: useClaude, cursor: useCursor } = projectMode ? { codex: true } : checked.clients;
   // The TOML entry is the bridge's canonical MCP entry: the doctor, the health smoke and
   // `release:activate --sync-clients` read it and rebuild the Claude Code entry from it. It is
   // written even when Codex is not installed; Codex uses it as soon as it is.
@@ -491,36 +632,43 @@ async function runSetup(options, dependencies = {}) {
     await assertNoLinkedComponents(options.cursorConfigPath);
     await addFile(options.cursorConfigPath, rewriteCursorConfig(await optionalText(options.cursorConfigPath), rewritten.entry), "cursor");
   }
-  const restartSteps = [...[useCodex && "Restart Codex.", useClaude && "Restart Claude Code.", useCursor && "Restart Cursor, enable opencode in MCP settings and check get_opencode_bridge_status."].filter(Boolean), "Run npm run smoke:live once."].map((step, index) => `${index + 1}. ${step}`).join("\n");
+  const restartSteps = projectMode ? `Restart Codex in the trusted project ${options.projectDir} and use /mcp to check the opencode entry. Verify the selected provider separately.`
+    : [...[useCodex && "Restart Codex.", useClaude && "Restart Claude Code.", useCursor && "Restart Cursor, enable opencode in MCP settings and check get_opencode_bridge_status."].filter(Boolean), "Run npm run smoke:live once."].map((step, index) => `${index + 1}. ${step}`).join("\n");
   if (options.packageSkills) {
     const skills = await renderSkills({ delegates: options.delegates, standaloneDelegates: options.standaloneDelegates });
     // Cursor also discovers ~/.agents/skills: use one common root when both clients are selected.
-    const roots = [...(useCodex ? [path.join(options.hostHome, ".agents", "skills")] : useCursor ? [path.join(options.cursorHome, "skills")] : []), ...(useClaude ? [path.join(options.claudeHome, "skills")] : [])];
+    const roots = [...(useCodex ? [path.join(options.projectDir || options.hostHome, ".agents", "skills")] : useCursor ? [path.join(options.cursorHome, "skills")] : []), ...(useClaude ? [path.join(options.claudeHome, "skills")] : [])];
     for (const root of roots) for (const [relative, content] of skills) await addFile(path.join(root, relative), content, "skill");
+    log(`${projectMode ? "Project" : "Public host"} skills: ${roots.join(", ")}; delegates: ${options.delegates.join(", ") || "none"}. Worker skills remain separate.`);
+    if (options.standaloneDelegates?.length) log(`Independent upstream skills: ${options.standaloneDelegates.join(", ")}. Their relays run outside bridge locks/scope/worktrees/receipts. CLIs/auth, fleet configuration and codex-background bootstrap are NOT installed or run by setup; authorize those separately before use.`);
+  }
+  if (transactional) {
     const inventory = new Map((previousManifest?.files || []).map(item => [item.file, item]));
     for (const item of planned.values()) inventory.set(item.file, { file: item.file, sha256: hashContent(item.content), component: item.kind });
     await addFile(manifestPath, JSON.stringify({ version: 1, packageVersion: SKILL_PACKAGE_VERSION, delegates: options.delegates,
       standaloneDelegates: options.standaloneDelegates,
       client: options.client, workers: options.workers, piSafety: options.piSafety,
+      ...(projectMode ? { projectMcpEntrySha256: projectEntryHash(rewritten.entry) } : {}),
       files: [...inventory.values()].sort((a, b) => a.file.localeCompare(b.file)), backups: previousManifest?.backups || [] }, null, 2) + "\n", "manifest");
-    log(`Public host skills: ${roots.join(", ")}; delegates: ${options.delegates.join(", ") || "none"}. Worker skills remain separate.`);
-    if (options.standaloneDelegates?.length) log(`Independent upstream skills: ${options.standaloneDelegates.join(", ")}. Their relays run outside bridge locks/scope/worktrees/receipts. CLIs/auth, fleet configuration and codex-background bootstrap are NOT installed or run by setup; authorize those separately before use.`);
   }
+  if (projectMode) log("Keep the machine-specific .codex/config.toml, .codex/opencode-bridge-runtime/, .codex/codex-opencode-mcp/ and any installed .agents/skills/ files out of version control. The project state can contain provider credentials after sign-in.");
   if (files.length) for (const file of files) {
-    log(redactCliText(preview(file.file, file.before, file.content)));
+    if (projectMode && file.kind === "codex" && file.before !== null) {
+      log(`UPDATE ${file.file} [mcp_servers.opencode]${projectEntry === undefined ? " (add entry)" : " (refresh managed settings)"}`);
+    } else log(redactCliText(preview(file.file, file.before, file.content)));
     if (["codex", "claude", "cursor"].includes(file.kind) && file.before !== null) log(`Backup: ${file.file}.setup-backup-<time> (original bytes)`);
   }
   else log("Setup already complete; nothing to change.");
   if (options.dryRun) { log(`Dry-run: ${files.length} file(s) would be written. No files written; doctor and health smoke run only after apply.`); return 0; }
-  if (!files.length && !options.packageSkills) { log(restartSteps); return 0; }
+  if (!files.length && !transactional) { log(restartSteps); return 0; }
   if (files.length && !options.yes && !await (dependencies.confirm || confirm)()) { log("Setup write refused. Re-run with --yes to accept the displayed changes."); return 2; }
   // Recheck the complete preview before the first write, not only per config.
   for (const file of files) {
     await assertNoLinkedComponents(file.file);
     if (await optionalText(file.file) !== file.before) throw new Error(`Concurrent edit: ${file.file}; refusing to overwrite it.`);
   }
-  if (options.packageSkills) {
-    const verify = async () => {
+  if (transactional) {
+    const verify = projectMode ? () => verifyProjectSetup(options, { commands: checked.commands, baseEnv, log, healthRun: dependencies.healthRun }) : async () => {
       const { runDailyDoctor, formatReport } = await import("./daily-doctor.js");
       // A downloaded/portable package need not itself be a Git checkout. Probe
       // Git in an owned disposable repository; actual job repositories still
@@ -540,7 +688,7 @@ async function runSetup(options, dependencies = {}) {
     };
     if (files.length) await applySetupChanges(files, { stateDir: options.stateDir, log, verify, beforeWrite: dependencies.beforeWrite });
     else await verify();
-    log(`Setup verified. Status: ${checked.needsAuth ? "needs-auth" : "ready"}; needs-restart. Manifest: ${manifestPath}. Diagnostics: ${path.join(options.stateDir, "logs")}\n${restartSteps}`);
+    log(`Setup verified. Status: ${projectMode ? "auth-unchecked" : checked.needsAuth ? "needs-auth" : "ready"}; needs-restart. Manifest: ${manifestPath}. Diagnostics: ${path.join(options.stateDir, "logs")}\n${restartSteps}`);
     if (options.workers?.includes("pi")) log(`Pi worker: safety ${options.piSafety}; ${options.piSafety === "deny" ? "execution disabled until explicitly accepted" : "no OS sandbox; trusted inputs only"}. Pi CLI/auth and an exact model allowlist must be configured separately; see docs/pi-worker.md. Light mode does not support Pi.`);
     return 0;
   }
@@ -615,15 +763,18 @@ async function selfTest() {
 // finds an install problem too. A dry run promises to create nothing, so it records only into
 // a state directory that already exists.
 function recordSetupFailure(options, error, exitCode) {
+  if (options?.projectDir) return false;
   const stateDir = options?.stateDir || "";
   if (options?.dryRun && !existsSync(stateDir)) return false;
   return recordCliFailure("setup", error, { stateDir, exitCode });
 }
 
 if (isMainModule(import.meta.url)) {
+  const argv = process.argv.slice(2);
+  const projectRequested = argv.some(arg => arg === "--project-dir" || arg.startsWith("--project-dir="));
   let options = null;
   (async () => {
-    options = parseArguments(process.argv.slice(2));
+    options = parseArguments(argv);
     if (options.help) { process.stdout.write(`Usage: ${USAGE}\n`); return; }
     if (options.selfTest) { await selfTest(); return; }
     // The preflight lines say which prerequisite failed; keep them for the log line.
@@ -642,9 +793,9 @@ if (isMainModule(import.meta.url)) {
   })().catch((error) => {
     process.stderr.write(`Setup failed: ${error.message}\n`);
     if (options && !options.selfTest) recordSetupFailure(options, error, 2);
-    else if (!options) recordCliFailure("setup", error, { exitCode: 2 });
+    else if (!options && !projectRequested) recordCliFailure("setup", error, { exitCode: 2 });
     process.exitCode = 2;
   });
 }
 
-export { findCommand, parseArguments, preflight, preview, runSetup };
+export { findCommand, isFullyQualifiedProjectPath, parseArguments, preflight, preview, runSetup };

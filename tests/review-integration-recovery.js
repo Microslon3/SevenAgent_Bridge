@@ -787,7 +787,7 @@ test("M3 a write job that changes .git/config or a hook fails; an untouched one 
   assert.ok(hookAdded.gitControlSurfaceChanges.includes("common/hooks/pre-commit"), JSON.stringify(hookAdded.gitControlSurfaceChanges));
   const unavailable = { stderr: "" };
   applyGitControlSurfaceCheck(unavailable, { ok: false, entries: {}, error: "x" }, before);
-  assert.equal(unavailable.errorType, undefined, "no baseline proves nothing");
+  assert.equal(unavailable.errorType, "git_control_fingerprint_unavailable", "a writer needs a verifiable baseline");
 });
 
 // G-01: resolve_integration_quarantine, the supported way out of a quarantine recovery does not

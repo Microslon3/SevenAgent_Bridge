@@ -11,6 +11,9 @@ import { resolveNpmCli } from "./npm-cli.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export async function runInstall(argv, dependencies = {}) {
+  if (argv.some(arg => arg === "--project-dir" || arg.startsWith("--project-dir="))) {
+    throw new Error("Use node bin/setup.js --project-dir <absolute-directory> for project-scoped setup.");
+  }
   let readline;
   const ask = dependencies.ask || (question => {
     readline ||= createInterface({ input: process.stdin, output: process.stdout });

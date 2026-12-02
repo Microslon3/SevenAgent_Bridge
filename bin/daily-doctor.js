@@ -64,6 +64,9 @@ function parseArguments(argv) {
       index += 1;
     } else if (argument === "--json") {
       options.json = true;
+    } else if (argument === "--setup-check") {
+      options.setupCheck = true;
+      options.stateDir = process.env.CODEX_OPENCODE_STATE_DIR;
     } else if (argument === "--help" || argument === "-h") {
       process.stdout.write("Usage: node bin/daily-doctor.js [--config <absolute-config.toml>] [--claude-config <absolute .claude.json>] [--cwd <absolute-git-repository>] [--quarantine-max-age-min 30] [--json]\n");
       process.exit(0);
@@ -198,7 +201,7 @@ async function claudeEntryComparison(entry, claudeConfigPath) {
   return { failures, warnings: [] };
 }
 
-async function runDailyDoctor({ configPath, cwd, claudeConfigPath = defaultClaudeConfigPath(), stateDir: stateDirOverride = "", quarantineMaxAgeMinutes = DEFAULT_QUARANTINE_MAX_AGE_MINUTES, skipClaudeCode = false }) {
+async function runDailyDoctor({ configPath, cwd, claudeConfigPath = defaultClaudeConfigPath(), stateDir: stateDirOverride = "", quarantineMaxAgeMinutes = DEFAULT_QUARANTINE_MAX_AGE_MINUTES, skipClaudeCode = false, setupCheck = false }) {
   const startedAt = Date.now();
   const failures = [];
   const warnings = [];
@@ -222,7 +225,7 @@ async function runDailyDoctor({ configPath, cwd, claudeConfigPath = defaultClaud
         failures.push({ check: "release", message: errorMessage(error) });
       }
     }
-    const claude = skipClaudeCode ? { failures: [], warnings: ["Claude Code comparison skipped by setup."] } : await claudeEntryComparison(entry, claudeConfigPath);
+    const claude = skipClaudeCode || setupCheck ? { failures: [], warnings: ["Claude Code comparison skipped by setup."] } : await claudeEntryComparison(entry, claudeConfigPath);
     failures.push(...claude.failures);
     warnings.push(...claude.warnings);
   }
@@ -232,14 +235,16 @@ async function runDailyDoctor({ configPath, cwd, claudeConfigPath = defaultClaud
   const quarantines = quarantineFindings(state, quarantineMaxAgeMinutes);
   failures.push(...quarantines.failures);
   warnings.push(...quarantines.warnings);
-  const housekeeping = await gcInventory(stateDir, { apply: false, includeRetained: false, olderThanDays: 7, pruneDatabases: true, deleteBranches: false });
+  // The setup check verifies Git in its disposable repository only. Housekeeping can
+  // run status in existing worktrees and is a separate operator-initiated check.
+  const housekeeping = setupCheck ? null : await gcInventory(stateDir, { apply: false, includeRetained: false, olderThanDays: 7, pruneDatabases: true, deleteBranches: false });
   if (String(entry?.env.CODEX_OPENCODE_REQUIRE_RUNTIME_MODEL_EVIDENCE || "").trim().toLowerCase() === "true") {
     warnings.push("CODEX_OPENCODE_REQUIRE_RUNTIME_MODEL_EVIDENCE=true: OpenCode 1.17.13 emits no runtime provider/model identity, so every real agent run ends with opencode_model_evidence_required. Set it to false and use per-job modelRequirement.requireRuntimeEvidence when exact identity matters.");
   }
   if (entry && String(entry.env.CODEX_OPENCODE_SOURCE_DIRT_POLICY || "strict").trim().toLowerCase() === "strict") {
     warnings.push("CODEX_OPENCODE_SOURCE_DIRT_POLICY is strict: any uncommitted change in a target repository blocks writer worktrees. unrelated_ok tolerates changes outside the job scope.");
   }
-  if (housekeeping.summary.removableWorktrees || housekeeping.summary.removableDatabases || housekeeping.summary.staleRegistryRows) {
+  if (housekeeping && (housekeeping.summary.removableWorktrees || housekeeping.summary.removableDatabases || housekeeping.summary.staleRegistryRows)) {
     warnings.push(`Housekeeping: ${housekeeping.summary.removableWorktrees} orphan/stale worktree(s), ${housekeeping.summary.removableDatabases} dead project database(s), ${housekeeping.summary.staleRegistryRows} stale registry row(s) can be removed with npm run gc:apply.`);
   }
   // OpenCode's own database runs every worker; grown too large it failed every run (2026-09-30).
@@ -255,7 +260,7 @@ async function runDailyDoctor({ configPath, cwd, claudeConfigPath = defaultClaud
   if (faults.length) {
     warnings.push(`Fault log: ${faults.length} distinct fault(s) of the bridge itself in the last 7 days (${faults.slice(0, 3).map((group) => `${group.event}${group.errorType ? ` [${group.errorType}]` : ""} ${group.count}x`).join("; ")}). Run npm run faults -- --prompt and give the output to your coding assistant.`);
   }
-  const retainedForReview = housekeeping.worktrees.filter((item) => item.classification === "retained_for_review").length;
+  const retainedForReview = housekeeping?.worktrees.filter((item) => item.classification === "retained_for_review").length;
   if (retainedForReview) {
     warnings.push(`${retainedForReview} worktree(s) are retained for review; integrate or abandon them, or run npm run gc -- --include-retained --older-than <days> --apply.`);
   }
@@ -275,7 +280,7 @@ async function runDailyDoctor({ configPath, cwd, claudeConfigPath = defaultClaud
     failures,
     git,
     state: state.summary,
-    housekeeping: housekeeping.summary,
+    housekeeping: housekeeping?.summary ?? null,
     warnings,
     next: "Use get_opencode_bridge_status for agent discovery and a live profile smoke only when provider readiness must be proven.",
   };
@@ -289,7 +294,9 @@ function formatReport(report) {
     `Server: ${report.bridge.serverPath}`,
     `Git: ${report.git.ok ? (report.git.clean ? "clean" : `dirty (${report.git.changedEntries} entries)`) : "unavailable"}`,
     `State: databases=${report.state.databases}, integrityFailures=${report.state.integrityFailures}, foreignKeys=${report.state.foreignKeyViolations}, expiredJobs=${report.state.expiredActiveJobs}, expiredPipelines=${report.state.expiredActivePipelines}, unresolvedIntegrations=${report.state.unresolvedIntegrationOperations ?? 0}, leaselessActiveJobs=${report.state.activeJobsWithoutLease ?? 0}`,
-    `Housekeeping: worktrees=${report.housekeeping.worktrees}, removableNow=${report.housekeeping.removableWorktrees}, deadDatabases=${report.housekeeping.removableDatabases}, staleRegistryRows=${report.housekeeping.staleRegistryRows}`,
+    report.housekeeping
+      ? `Housekeeping: worktrees=${report.housekeeping.worktrees}, removableNow=${report.housekeeping.removableWorktrees}, deadDatabases=${report.housekeeping.removableDatabases}, staleRegistryRows=${report.housekeeping.staleRegistryRows}`
+      : "Housekeeping: skipped for setup verification.",
     ...report.failures.map((failure) => `Failure [${failure.check}]: ${failure.message}`),
     ...report.warnings.map((warning) => `Warning: ${warning}`),
     report.next,

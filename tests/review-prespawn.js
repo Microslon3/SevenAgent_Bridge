@@ -85,6 +85,25 @@ test("L-1-F1a-4: direct reader/writer share root resolution and omit git --versi
   hooks.agentRuntimeTestHook = null;
 });
 
+test("writer with an oversized hook cannot start without a Git control fingerprint", async () => {
+  const filename = path.join(repo, ".git", "hooks", "large-fixture.sample");
+  let runs = 0;
+  hooks.agentRuntimeTestHook = {
+    resolveAgent, readAgentDebugMetadata: async agent => metadata(agent),
+    runOpenCodeWithPolicy: async () => { runs++; throw new Error("worker should not have started"); },
+  };
+  try {
+    await writeFile(filename, Buffer.alloc(4 * 1024 * 1024 + 1));
+    const response = await call(job());
+    assert.equal(runs, 0);
+    assert.match(textOf(response), /git_control_fingerprint_unavailable/);
+    assert.match(textOf(response), /4 MiB/);
+  } finally {
+    hooks.agentRuntimeTestHook = null;
+    await rm(filename, { force: true });
+  }
+});
+
 test("L-1-F1a-7: literal bracket junction and ordinary junction both refuse outside targets", async () => {
   const outside = path.join(scratch, "outside");
   await mkdir(outside);

@@ -883,7 +883,10 @@ test("WW-A2-001: serial-lock contention retries cleanup after release without an
 
 test("WW-A2-001: original job and registry evidence cannot authorize a foreign repository source", async () => {
   const foreign = path.join(root, "ww-foreign-repository");
-  await git(["clone", "-q", "--no-hardlinks", repo, foreign]);
+  // Create the independent fixture repository with a local-only native Git process.
+  await internals.execFileAsync("git", ["clone", "-q", "--no-hardlinks", "--", repo, foreign], {
+    cwd: root, env: { ...internals.buildTrustedGitEnv(), GIT_ALLOW_PROTOCOL: "file" }, timeout: 60_000,
+  });
   await git(["checkout", "-q", "-b", "ww/foreign-source"], foreign);
   worktreeBaseCommits.set(foreign, (await git(["rev-parse", "HEAD"], foreign)).trim());
   const file = "out/ww-foreign.json";
