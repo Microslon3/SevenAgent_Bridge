@@ -179,7 +179,9 @@ test("L-1-F1b-7/12: supervisor loss quarantines the slot and lock with one recor
   assert.equal(spawnResult.processTreeUnconfirmed, true);
   assert.equal(spawnResult.terminationErrorType, "process_tree_termination_unconfirmed");
   assert.equal(spawnResult.supervisorErrorType, "process_supervisor_exited_without_result");
-  const lease = await I.acquireProviderLease({ providerKey: "fixture-quarantine", timeoutMs: 1000 });
+  // This acquires fixture capacity, not a one-second latency guarantee. Initial
+  // SQLite setup can exceed one second under the native suite's parallel I/O.
+  const lease = await I.acquireProviderLease({ providerKey: "fixture-quarantine", timeoutMs: 10000 });
   assert.equal(lease.ok, true, JSON.stringify(lease));
   const evidence = await I.containmentRecord(spawnResult);
   const pause = await I.quarantineProviderLease(lease.lease, evidence);
