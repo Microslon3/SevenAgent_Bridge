@@ -30,7 +30,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Standard Intel macOS avoids observed ARM runner-capacity cancellations.
+        os: [windows-latest, ubuntu-latest, macos-26-intel]
         # Minimum supported SQLite API plus maintained Node LTS lines.
         node: [22.13.0, 22.x, 24.x]
     runs-on: ${{ matrix.os }}
