@@ -337,16 +337,20 @@ test("a killed owner leaves cleanup that bridge-gc --apply resumes", async () =>
     console.log(JSON.stringify({ok:true,cleanup:result.sourceCleanup}));
     setInterval(()=>{},1000);
   `);
+  const ownerStartedAt = Date.now();
   const child = spawn(process.execPath, [childFile], { cwd: repoRoot, env: process.env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   let output = "", errors = "", timer;
   child.stderr.on("data", chunk => { errors += chunk; });
   try {
     await new Promise((resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("owner did not reply: " + errors)), 30_000);
+      // Child startup and both Git-heavy preview/apply passes prepare the fixture
+      // before the deliberate crash. Keep this separate from runtime deadlines.
+      timer = setTimeout(() => reject(new Error("owner did not reply: " + errors)), 120_000);
       child.stdout.on("data", chunk => { output += chunk; if (output.includes("\n")) resolve(); });
       child.on("error", reject);
       child.on("exit", code => reject(new Error("owner exited " + code + ": " + errors)));
     });
+    console.log(`Killed-owner fixture setup/reply: ${Date.now() - ownerStartedAt} ms`);
     assert.equal(JSON.parse(output.trim()).cleanup.cleanup, "pending");
     child.kill();
     await new Promise(resolve => child.once("close", resolve));
