@@ -1,0 +1,43 @@
+name: Windows security diagnostics
+
+on:
+  push:
+    branches: [security/windows-diagnostics]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-security-diagnostics-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  self-test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CODEX_TEST_ALLOW_REQUIRED_SKIPS: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.x
+          cache: npm
+      - name: Configure git identity
+        run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci@example.invalid"
+          git config --global core.autocrlf false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Isolated server self-test
+        run: node bin/verify-isolated.js --node tests/server-self-test.js
+      - name: Preserve diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-self-test-diagnostics
+          path: .test-logs/
+          include-hidden-files: true
