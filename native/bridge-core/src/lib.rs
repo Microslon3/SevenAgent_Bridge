@@ -5,6 +5,7 @@
 pub mod git_patch;
 pub mod lock_mutation;
 pub mod lock_snapshot;
+pub mod queue_ownership;
 pub mod tools_catalog;
 pub mod validation_command;
 mod validation_git_args;

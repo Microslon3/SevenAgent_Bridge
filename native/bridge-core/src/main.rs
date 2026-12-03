@@ -20,6 +20,7 @@ enum Operation {
     ToolsCatalog,
     LockSnapshot,
     LockMutation,
+    QueueOwnership,
 }
 
 impl Operation {
@@ -31,6 +32,7 @@ impl Operation {
             "--tools-catalog-v1" => Some(Self::ToolsCatalog),
             "--lock-snapshot-v1" => Some(Self::LockSnapshot),
             "--lock-mutation-v1" => Some(Self::LockMutation),
+            "--queue-ownership-v1" => Some(Self::QueueOwnership),
             _ => None,
         }
     }
@@ -43,6 +45,7 @@ impl Operation {
             4 => Some(Self::ToolsCatalog),
             5 => Some(Self::LockSnapshot),
             6 => Some(Self::LockMutation),
+            9 => Some(Self::QueueOwnership),
             _ => None,
         }
     }
@@ -72,6 +75,11 @@ impl Operation {
             }
             Self::LockMutation => {
                 bridge_core::lock_mutation::write_reply(serde_json::from_slice(input)?, output)?;
+            }
+            Self::QueueOwnership => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::queue_ownership::apply_queue_ownership(request)?;
+                serde_json::to_writer(output, &outcome)?;
             }
             Self::LockSnapshot => {
                 let request = serde_json::from_slice(input)?;

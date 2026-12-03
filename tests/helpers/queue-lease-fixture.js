@@ -11,7 +11,7 @@ export const leaseIso = delta => new Date(LEASE_NOW + delta).toISOString();
 // Actual exported SQL runtime. Only the columns used by renewal/reacquisition,
 // handover and wait/spawn checks exist. Instance registration, project lookup,
 // event delivery and scheduling are synthetic boundaries, never bridge startup.
-export function queueLeaseFixture({ file = false } = {}) {
+export function queueLeaseFixture({ file = false, leaseMs = 1000, runNativeCore } = {}) {
   let parent, root, marker;
   if (file) {
     parent = realpathSync(tmpdir());
@@ -39,13 +39,14 @@ export function queueLeaseFixture({ file = false } = {}) {
   let wakes = 0, probeCloses = 0;
   const unexpected = () => { throw new Error("Unexpected out-of-scope lease fixture boundary"); };
   const runtime = createQueueLeaseRuntime({
-    BRIDGE_INSTANCE_ID: "local", CONFIG: { queueHeartbeatMs: 100, queueLeaseMs: 1000 },
+    BRIDGE_INSTANCE_ID: "local", CONFIG: { queueHeartbeatMs: 100, queueLeaseMs: leaseMs },
     KNOWN_STATE_DB_PATHS: new Set(), PIPELINE_RUNS: new Map(), QUEUE_JOBS: new Map(),
     statePruneTimes: new Map(), effectiveQueueMode: () => "sqlite",
     stateDbPath: () => dbPath, openLockDb: async () => db,
     closeDb: handle => { if (handle !== db) { handle.close(); probeCloses++; } },
     logEvent: (level, event, fields) => events.push({ level, event, fields }),
     wakeQueue: () => { wakes++; }, expireLocksFromDb: unexpected,
+    runNativeCore,
     propagatePipelineTerminalInTransaction: unexpected, scheduleQueueRetryPolicy: unexpected,
   });
   function insert(overrides = {}) {
@@ -87,7 +88,7 @@ export function queueLeaseFixture({ file = false } = {}) {
           || readFileSync(path.join(root, "owner.txt"), "utf8") !== marker) {
           throw new Error("Lease fixture cleanup refused an unexpected owner/root.");
         }
-        rmSync(root, { recursive: true, force: false });
+        rmSync(root, { recursive: true, force: false, maxRetries: 5, retryDelay: 100 });
       }
     },
   };

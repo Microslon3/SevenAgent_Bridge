@@ -382,3 +382,22 @@ cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
 node --test tests/lock-mutation-rust.test.js tests/lock-snapshot-rust.test.js tests/native-core-resident.test.js
 node bin/verify-isolated.js --node tests/property-locks.js
 ~~~
+
+## 22. SQLite queue claim and watchdog lease in Rust
+
+When a compatible core is configured, `--queue-ownership-v1` claims
+scheduled jobs and renews the lease used by the process watchdog. The
+claim keeps the parent-pipeline, revision, owner, lease, and cancellation
+predicates together with the SQLite update. The watchdog checks both
+the job and instance leases.
+
+The caller supplies a short-lived SQLite authorization. Rust stores the
+acknowledgement in the same commit as the queue update. The caller
+consumes that acknowledgement or revokes the outstanding authorization
+before the compatibility path can write. The Node heartbeat still
+renews jobs and pipelines in its shared batch transaction.
+
+~~~powershell
+node --test tests/queue-ownership-rust.test.js
+node bin/verify-isolated.js --node tests/property-queue-leases.js
+~~~
