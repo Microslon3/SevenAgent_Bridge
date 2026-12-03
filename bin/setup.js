@@ -12,6 +12,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isMainModule, requireSelfTestRun, selfTestPassed } from "./main-module.js";
 import { recordCliFailure, redactCliText } from "./ops-log.js";
 import { renderSkills, hashContent, SKILL_PACKAGE_VERSION, selectStandaloneDelegates } from "./skill-package.js";
+import { isFullyQualifiedWindowsExe } from "../lib/windows-process-guard.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USAGE = "node bin/setup.js [--project-dir <absolute-directory>] [--yes] [--dry-run] [--client auto|codex|claude|both|cursor|<comma-separated clients>] [--skip-claude-code] [--profile pure|gemini] [--v2-plugin-package-root <absolute-npm-prefix>] [--opencode-data-home <dir>] [--opencode-state-home <dir>] [--opencode-executable <absolute-native-path>] [--runtime-dir <dir>] [--state-dir <dir>] [--codex-home <dir>] [--claude-config <file>] [--cursor-config <file>] [--cursor-home <dir>] [--provider-limit N] [--skills] [--workers opencode,codex,pi] [--pi-safety deny|unsandboxed-worktree] [--delegates opencode,codex,pi|none] [--standalone-delegates all|<keys>|none] [--self-test]";
@@ -370,6 +371,16 @@ async function runSetup(options, dependencies = {}) {
     ...baseEnv, CODEX_HOME: options.codexHome, CLAUDE_CONFIG_DIR: path.dirname(options.claudeConfigPath), XDG_CONFIG_HOME: options.runtimeDir,
   };
   const { runSync, assertNoLinkedComponents } = await import("./sync-managed-runtime.js");
+  const windowsProcessGuard = process.platform === "win32"
+    ? String(baseEnv.CODEX_OPENCODE_WINDOWS_PROCESS_GUARD || "").trim()
+    : "";
+  if (windowsProcessGuard) {
+    if (!isFullyQualifiedWindowsExe(windowsProcessGuard)) {
+      throw new Error("CODEX_OPENCODE_WINDOWS_PROCESS_GUARD requires a fully qualified .exe path.");
+    }
+    await assertNoLinkedComponents(windowsProcessGuard);
+    if (!(await stat(windowsProcessGuard)).isFile()) throw new Error("The Windows process guard must be a regular file.");
+  }
   if (projectMode) {
     await assertNoLinkedComponents(options.projectDir);
     const project = await stat(options.projectDir).catch(error => { if (error.code === "ENOENT" || error.code === "ENOTDIR") return null; throw error; });
@@ -414,6 +425,7 @@ async function runSetup(options, dependencies = {}) {
   // would make the bridge refuse to start.
   const libSha256 = await repinnableLibSha256(path.join(ROOT, "server.js"));
   const bridgeEnv = {
+    ...(windowsProcessGuard ? { CODEX_OPENCODE_WINDOWS_PROCESS_GUARD: windowsProcessGuard } : {}),
     ...(checked.commands?.openCodeMajor === "2" ? { CODEX_OPENCODE_CLI_MAJOR: "2" } : {}),
     ...(checked.commands?.opencode?.command && path.isAbsolute(checked.commands.opencode.command)
       && !checked.commands.opencode.args?.length ? { CODEX_OPENCODE_EXECUTABLE: checked.commands.opencode.command } : {}),
