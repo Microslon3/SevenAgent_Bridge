@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod git_patch;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 

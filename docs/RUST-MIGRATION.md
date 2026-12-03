@@ -236,3 +236,23 @@ cargo test --locked --manifest-path native/bridge-core/Cargo.toml
 node --test tests/opencode-rust-metrics.test.js
 npm run test:events
 ```
+
+## 15. Git patch review and worktree statistics
+
+The Bridge core reads the patch through standard input and returns file
+metadata, the formatted diff stat, and paths whose binary hunks require
+reviewer acknowledgement. Integration preview and worktree summaries use
+that result when the configured core returns a valid response. Bridge
+can also compute those fields through the JavaScript compatibility path.
+
+The Rust parser decodes Git C-quoted paths, counts lines inside hunks,
+and uses JavaScript UTF-16 widths for alignment. The binary gate accepts
+CRLF input. The file metadata parser uses LF headers, matching the existing
+display contract. The preview receipt covers the original patch bytes.
+
+Build the core using the command in section 14 before running the native
+parity and transport checks.
+
+~~~powershell
+node --test tests/git-patch-rust.test.js tests/opencode-rust-metrics.test.js
+~~~
