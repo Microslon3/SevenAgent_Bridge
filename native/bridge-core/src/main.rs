@@ -2,9 +2,11 @@
 
 #![forbid(unsafe_code)]
 
+mod mcp_stdio;
 mod resident;
 
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
@@ -61,6 +63,22 @@ impl Operation {
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [flag, node, script] = args.as_slice()
+        && flag == "--mcp-stdio-v1"
+    {
+        return match mcp_stdio::run(Path::new(node), Path::new(script)) {
+            Ok(status) => ExitCode::from(
+                status
+                    .code()
+                    .and_then(|code| u8::try_from(code).ok())
+                    .unwrap_or(1),
+            ),
+            Err(error) => {
+                eprintln!("Bridge MCP stdio terminated ({:?}).", error.kind());
+                ExitCode::FAILURE
+            }
+        };
+    }
     let [flag] = args.as_slice() else {
         return ExitCode::from(2);
     };

@@ -291,3 +291,29 @@ of inactivity, on cancellation, or after a framing failure.
 ~~~powershell
 node --test tests/native-core-resident.test.js
 ~~~
+
+## 18. Rust MCP stdio entry point
+
+A client can launch the Bridge core with the following arguments:
+
+~~~text
+bridge-core --mcp-stdio-v1 <absolute-node-executable> <absolute-server.js>
+~~~
+
+Use the server environment and integrity pins for the selected checkout.
+The Rust process owns the public stdin/stdout connection. The Bridge tool
+backend handles initialization and tool dispatch. After a successful
+initialization for a known protocol version, Rust answers a parameterless
+ping. Other messages are passed to the backend without re-encoding.
+The entry point accepts request frames up to 10 MiB and response frames
+up to 32 MiB, including the newline delimiter.
+
+Closing the public input closes the backend stream. The backend exits
+when the frontend closes its input pipe, and the frontend enforces a
+two-second shutdown deadline. Client traffic and server notifications
+use the JSON-RPC newline framing described in the
+[MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports).
+
+~~~powershell
+node --test tests/rust-mcp-stdio.test.js
+~~~

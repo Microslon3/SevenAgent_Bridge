@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { PassThrough } from "node:stream";
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -6213,6 +6214,14 @@ if (!BRIDGE_RUN_AS_MAIN) {
   // First, so a failed integrity check or plugin policy at startup (a rejected top-level
   // await reaches uncaughtException) is in the operations log too.
   installProcessFailureHandlers();
+  let transportInput = process.stdin;
+  if (process.argv[2] === "--rust-mcp-backend-v1") {
+    // Monitor owner EOF during startup while buffering requests for the SDK.
+    transportInput = new PassThrough();
+    process.stdin.once("end", () => process.exit(0));
+    process.stdin.once("error", () => process.exit(1));
+    process.stdin.pipe(transportInput);
+  }
   await verifyReleaseIntegrity();
   await assertExternalRunnerConfig();
   await syncManagedRuntimeAtStartup();
@@ -6234,7 +6243,7 @@ if (!BRIDGE_RUN_AS_MAIN) {
   // Recovery still runs only after the policy passed, as before: it adopts lapsed queue jobs,
   // recovers integrations and schedules the queue, none of which a rejected bridge may do.
   beginBridgeStartupRecovery(() => startupPluginPolicy.then(() => reconcileQueueStateAtStartup()));
-  const transport = new StdioServerTransport();
+  const transport = new StdioServerTransport(transportInput);
   // Protocol.onerror: unparseable frames, failed sends, handler errors the SDK cannot answer.
   server.server.onerror = (error) => {
     logEvent("error", "mcp.protocol_error", { errorType: String(error?.code || error?.name || ""), summary: failureSummary(error?.message || String(error)) });
