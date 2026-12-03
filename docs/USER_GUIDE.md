@@ -175,6 +175,28 @@ missing, denied or unverified tool; it never enables one automatically. MCP tool
 flags alone do not establish connected tools. External CLI routes currently have
 no attested tool inventory and refuse nonempty required-tool contracts.
 
+### File-scoped read-only jobs
+
+A nonempty `scopeContract.scope.read` (or its `scopeContract.read` shorthand)
+limits ordinary read-only jobs to the listed files. Use concrete repository-relative
+file paths, such as `src/parser.js`. Bridge copies the current working tree bytes,
+including uncommitted changes, into an isolated workspace with its own empty Git
+metadata. It rejects missing files, directories, patterns, symbolic links,
+junctions, hard links and project instruction files. A read scope conflicting with
+a forbidden path is rejected before the worker starts.
+
+The supported worker is OpenCode 1.18.32. Before launch, Bridge checks that its
+effective file policy denies by default and allows the listed files through
+`read`. Shell, Git tools, search, delegation, skills and external tools are
+unavailable in this mode. Request additional file paths explicitly when needed.
+The boundary covers model tool access in the verified OpenCode version and relies
+on the locally trusted executable and provider adapter.
+
+An omitted or empty read list retains the existing whole-project review behavior
+for ordinary readers. Supply a nonempty list for file-level isolation. External
+runners, contractor mode and OpenCode V2 cannot execute a file-scoped read. Write
+jobs continue to apply their write scope and worktree rules.
+
 The sanitized reader is a separate isolation route. V2 sanitized jobs currently
 return `sanitized_v2_unsupported` before account lookup or worker startup because
 native credential isolation and model evidence are not verified there. Regular
