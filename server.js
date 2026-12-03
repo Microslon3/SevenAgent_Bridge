@@ -4300,7 +4300,7 @@ registerParallelTool({ providerSlotWaitStorage, providerSlotWaitingJobs, CONFIG,
   prepareDelegationJobs, server, settleIndependentParallelJobs, validateParallelWritePlan,
   verifyParallelLockResults, withProjectRootCache });
 
-const untransformedToolsList = installToolsListAdvertisement(server);
+const untransformedToolsList = installToolsListAdvertisement(server, { runNativeCore: runBridgeNativeCore });
 installToolInputRefusals(server);
 
 async function sha256File(filePath) {

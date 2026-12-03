@@ -317,3 +317,22 @@ use the JSON-RPC newline framing described in the
 ~~~powershell
 node --test tests/rust-mcp-stdio.test.js
 ~~~
+
+## 19. MCP tool catalogue in Rust
+
+Bridge passes the tool list selected by the SDK to the Rust core along
+with the catalogue's editorial rules. Rust compacts the input schemas,
+descriptions and execution metadata for that page. The SDK handles
+pagination and checks tool calls against its registered schemas.
+
+The native MCP entry uses its own executable as the core when
+CODEX_OPENCODE_RUST_CORE is absent. A configured path overrides
+that selection. Bridge probes catalogue support once before using the
+resident connection for that operation. Cores without support continue
+to serve their other operations while Bridge formats the catalogue in
+JavaScript.
+
+~~~powershell
+$core = (Resolve-Path native/bridge-core/target/release/bridge-core.exe).Path
+node bin/verify-isolated.js --node tests/review-tools-list-budget.js --rust-mcp $core
+~~~

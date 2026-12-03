@@ -17,6 +17,7 @@ enum Operation {
     OpenCodeMetrics,
     GitPatch,
     ValidationAdmission,
+    ToolsCatalog,
 }
 
 impl Operation {
@@ -25,6 +26,7 @@ impl Operation {
             "--opencode-metrics-v1" => Some(Self::OpenCodeMetrics),
             "--git-patch-v1" => Some(Self::GitPatch),
             "--validation-admission-v1" => Some(Self::ValidationAdmission),
+            "--tools-catalog-v1" => Some(Self::ToolsCatalog),
             _ => None,
         }
     }
@@ -34,6 +36,7 @@ impl Operation {
             1 => Some(Self::OpenCodeMetrics),
             2 => Some(Self::GitPatch),
             3 => Some(Self::ValidationAdmission),
+            4 => Some(Self::ToolsCatalog),
             _ => None,
         }
     }
@@ -55,6 +58,11 @@ impl Operation {
                 let request = serde_json::from_slice(input)?;
                 let admission = bridge_core::validation_command::admit_validation_command(request);
                 serde_json::to_writer(output, &admission)?;
+            }
+            Self::ToolsCatalog => {
+                let request = serde_json::from_slice(input)?;
+                let tools = bridge_core::tools_catalog::advertise_tools(request);
+                serde_json::to_writer(output, &tools)?;
             }
         }
         Ok(())

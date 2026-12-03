@@ -64,6 +64,49 @@ test("all three operations share one process and match one-shot replies", async 
   assert.deepEqual(oneShots, []);
 });
 
+const catalog = JSON.stringify({
+  tools: [{ name: "fixture", inputSchema: { type: "object", $schema: "v1" } }],
+  rules: { queueOnlyFields: [], rareJobFields: [], legacyScopeFields: [], fieldDescriptions: {},
+    toolFieldDescriptions: {}, toolDescriptions: {}, jobDescription: "job", receiptDescription: "receipt" },
+});
+
+test("catalogue support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  const expected = [{ name: "fixture", inputSchema: { type: "object" } }];
+  assert.deepEqual(await run("--tools-catalog-v1", catalog), expected);
+  assert.deepEqual(await run("--tools-catalog-v1", catalog), expected);
+  assert.deepEqual(oneShots, ["--tools-catalog-v1"]);
+  assert.equal(starts.length, 1);
+});
+
+test("an older core keeps its resident session when the catalogue opcode is unavailable", async (t) => {
+  const starts = [];
+  let catalogueProbes = 0;
+  const run = createNativeCoreRunner({
+    rustCore, reuseProcess: true,
+    spawnWorker: (...args) => {
+      const child = spawn(...args);
+      starts.push(child);
+      return child;
+    },
+    runCommand: (...args) => {
+      if (args[1][0] === "--tools-catalog-v1") {
+        catalogueProbes++;
+        return { exitCode: 2, stdout: "" };
+      }
+      return runCommand(...args);
+    },
+  });
+  t.after(() => starts.forEach(child => { if (child.exitCode === null && child.signalCode === null) child.kill(); }));
+  assert.ok(await run("--git-patch-v1", patch));
+  assert.equal(await run("--tools-catalog-v1", catalog), null);
+  assert.ok(await run("--git-patch-v1", patch));
+  assert.equal(await run("--tools-catalog-v1", catalog), null);
+  assert.equal(catalogueProbes, 1);
+  assert.equal(starts.length, 1);
+});
+
 test("a concurrent operation dispatches independently while the resident is busy", async (t) => {
   const { run, starts, oneShots } = fixture(t);
   const [parsed, admitted] = await Promise.all([

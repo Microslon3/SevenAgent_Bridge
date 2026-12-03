@@ -134,7 +134,11 @@ pub(super) fn run(node: &Path, script: &Path) -> io::Result<ExitStatus> {
             "MCP backend requires absolute executable and script paths",
         ));
     }
-    let mut backend = Command::new(node)
+    let mut command = Command::new(node);
+    if std::env::var_os("CODEX_OPENCODE_RUST_CORE").is_none() {
+        command.env("CODEX_OPENCODE_RUST_CORE", std::env::current_exe()?);
+    }
+    let mut backend = command
         .arg(script)
         .arg("--rust-mcp-backend-v1")
         .stdin(Stdio::piped())

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod git_patch;
+pub mod tools_catalog;
 pub mod validation_command;
 mod validation_git_args;
 
