@@ -3028,6 +3028,7 @@ const { enqueueIntegrationCleanup, cleanupCommittedWorktree, drainDeferredWorktr
 
 const { lockPaths, conflictsWithActiveLock, makeLockId, makeLockToken, lockTableHasCompositePrimaryKey, ensureLockTableSchema, migrateLegacyLockTable, rowsToLocks, expireLocksFromDb, listLocksFromDb, cleanupExpiredLocks, listLocks, acquireHardLock, releaseHardLock, beginFinalizerValidationProtection, restoreFinalizerReadLease, quarantineHardLock, formatLockExpiry, formatAgentLockList, reservedLockAgentError, hardLockPathsForPlan, hardLockTtlForPlan, lockOwnershipLossError, startHardLockHeartbeat, hardLockSummary } = createLockRuntime({
   CONFIG,
+  runNativeCore: runBridgeNativeCore,
   DEFAULT_LOCK_TTL_MS,
   MAX_LOCK_TTL_MS,
   PARALLEL_LOCK_TYPES,
