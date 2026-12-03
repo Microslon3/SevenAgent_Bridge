@@ -920,6 +920,26 @@ test("B-141: a path a bridge integration wrote during the run is not held agains
   }
 });
 
+test("AGY refuses an unavailable target baseline before spawning the payload", async () => {
+  clearRecords();
+  writeControl({});
+  const result = await internals.runExternalCli({ runner: "agy", model: "default", variant: "" }, {
+    agent: "builder", prompt: "Edit src/a.txt", cwd: repo,
+    targetCwd: nodePath.join(scratch, "missing-target"),
+    lockPlan: { lockType: "write", allowedEdits: ["src/a.txt"] },
+    timeoutMs: 10000,
+  });
+  assert.equal(result.errorType, "external_runner_guard_unverifiable");
+  assert.equal(result.targetCheckoutGuard?.stage, "preflight");
+  assert.equal(result.targetCheckoutGuard?.workerStarted, false);
+  assert.match(result.stderr, /No worker was started/);
+  assert.equal(records("agy").length, 0);
+  const capacity = await providerCapacitySnapshot();
+  assert.ok(capacity.ok);
+  assert.equal(capacity.leases.filter(lease => lease.providerKey === KEY + ":agy").length, 0);
+  assert.equal((await cooldownKeys()).has(KEY + ":agy"), false);
+});
+
 test("B-116: a target checkout git cannot read after agy ran fails closed, without a pause", async () => {
   // agy leaves the target's index unreadable: the after-capture fails, which proves nothing.
   const index = nodePath.join(repo, ".git", "index");

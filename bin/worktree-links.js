@@ -1,9 +1,6 @@
-import { execFile } from "node:child_process";
 import { readdir, unlink } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
+import { runTrustedGit } from "../lib/git-control.js";
 
 // B-030: on Windows `git worktree remove` (with or without --force) deletes ignored and
 // untracked directories by recursing into them, and it recurses through a directory junction
@@ -14,11 +11,10 @@ const execFileAsync = promisify(execFile);
 // junction is never one (git does not create junctions).
 
 async function trackedSymlinkPaths(worktreePath) {
-  const { stdout } = await execFileAsync("git", ["ls-files", "-z", "--stage"], {
-    cwd: worktreePath,
-    windowsHide: true,
+  const { stdout, stderr, exitCode } = await runTrustedGit(["ls-files", "-z", "--stage", "--no-recurse-submodules"], worktreePath, 15_000, null, {
     maxBuffer: 256 * 1024 * 1024,
   });
+  if (exitCode !== 0) throw new Error(stderr);
   const tracked = new Set();
   for (const entry of stdout.split("\0")) {
     // "<mode> <object> <stage>\t<path>"

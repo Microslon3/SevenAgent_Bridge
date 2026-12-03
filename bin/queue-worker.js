@@ -760,6 +760,11 @@ async function runQueueWorker(argv, { out = process.stdout, err = process.stderr
       const other = entryServerMismatch(client.args);
       if (other) err.write(`Note: the ${client.source} entry runs ${other}, this worker runs ${OWN_SERVER_PATH}. Start the worker from that folder (node ${path.join(path.dirname(other), "bin", "queue-worker.js")}) so both run the same code; the copied integrity pins refuse a different server.js.\n`);
     }
+    if (process.env.CODEX_OPENCODE_PROJECT_DIR) {
+      const { assertConfiguredProjectState } = await import("../lib/state/project-paths.js");
+      try { await assertConfiguredProjectState(); }
+      catch (error) { throw new WorkerRefusal(error.message); }
+    }
     // Only now: server.js reads its whole configuration from the environment once, at import.
     ({ queueWorkerApi: api } = await importServer());
     const repo = await api.resolveRepository(options.repo);

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { strict as assert } from "node:assert";
+import { getTrustedGitExecutable } from "../lib/git-executable.js";
 
 if (!process.argv.includes("--self-test")) process.argv.push("--self-test");
 // R-173: importing the bridge must never touch the real state or cache directories. Both are
@@ -129,7 +130,7 @@ test("R-135: the system and global git config reads run in parallel under a shor
   assert.deepEqual(calls.map((call) => call.scope).sort(), ["--global", "--system"]);
   assert.equal(maxActive, 2, "the two reads must overlap instead of running back to back");
   for (const call of calls) {
-    assert.equal(call.file, "git");
+    assert.equal(call.file, getTrustedGitExecutable());
     assert.equal(call.pattern, "^core\\.(autocrlf|eol|safecrlf|symlinks)$", "the key filter is unchanged");
   }
   // Two sequential 15 s reads used up the whole 30 s client startup deadline; the reads now

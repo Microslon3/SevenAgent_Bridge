@@ -61,6 +61,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, s
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { getTrustedGitExecutable } from "../lib/git-executable.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { LEGACY_PUBLISH_ENTRIES, buildRelease } from "./build-release.js";
@@ -696,7 +697,7 @@ async function refreshIntegrityPins(configPath, entry, { smoke = runHealthSmoke 
 }
 
 function bridgeWorkingTreeStatus(repoDir) {
-  const run = (args) => spawnSync("git", ["-C", repoDir, "status", "--porcelain=v1", "--untracked-files=all", ...args], { encoding: "utf8", windowsHide: true });
+  const run = (args) => spawnSync(getTrustedGitExecutable(), ["-C", repoDir, "status", "--porcelain=v1", "--untracked-files=all", ...args], { encoding: "utf8", windowsHide: true });
   const failed = (result) => result.error || result.status !== 0;
   const failure = (result) => ({ ok: false, lines: [], error: String(result.error?.message || result.stderr || `exit ${result.status}`).trim() });
   const status = run(["--", ...BRIDGE_SOURCE_PATHS]);
@@ -1583,7 +1584,7 @@ async function selfTestCleanTree(fixture) {
   const repo = path.join(fixture, "source-repo");
   await mkdir(path.join(repo, "bin"), { recursive: true });
   const git = (...args) => {
-    const result = spawnSync("git", ["-C", repo, "-c", "user.name=release", "-c", "user.email=release@example.com", ...args], { encoding: "utf8", windowsHide: true });
+    const result = spawnSync(getTrustedGitExecutable(), ["-C", repo, "-c", "user.name=release", "-c", "user.email=release@example.com", ...args], { encoding: "utf8", windowsHide: true });
     assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
   };
   git("init", "--quiet");
@@ -1667,7 +1668,7 @@ async function selfTestCheckedBuild(fixture) {
   await write(".gitignore", "node_modules/\n");
   await write("node_modules/dep/index.js", "edited by hand, invisible to git\n");
   const git = (...args) => {
-    const result = spawnSync("git", ["-C", repo, "-c", "user.name=release", "-c", "user.email=release@example.com", ...args], { encoding: "utf8", windowsHide: true });
+    const result = spawnSync(getTrustedGitExecutable(), ["-C", repo, "-c", "user.name=release", "-c", "user.email=release@example.com", ...args], { encoding: "utf8", windowsHide: true });
     assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
   };
   git("init", "--quiet");

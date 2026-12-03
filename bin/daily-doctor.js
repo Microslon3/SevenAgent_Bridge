@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isDeepStrictEqual, promisify } from "node:util";
+import { isDeepStrictEqual } from "node:util";
+import { buildTrustedGitEnv, GitInspectionError, gitOutputPath, inspectGitControls, readUserLineEndingGitConfig,
+  runTrustedGit, sanitizedLineEndingGitConfig } from "../lib/git-control.js";
 import { auditHasFailures, auditStateDirectory } from "./state-audit.js";
 import { loadMcpEntry, validateCandidateReleaseEntry } from "./fresh-healthcheck.js";
 import { inventory as gcInventory } from "./bridge-gc.js";
@@ -14,7 +15,6 @@ import { libPinError } from "./lib-digest.js";
 import { isMainModule } from "./main-module.js";
 import { opencodeDatabaseHealth, readOpsLog, recordCliFailure, summarizeFaults, summarizeIncidents } from "./ops-log.js";
 
-const execFileAsync = promisify(execFile);
 const SERVER_NAME = "opencode";
 const SYNC_HINT = "run npm run release:activate -- --sync-clients";
 // G-01: a quarantined integration blocks every writer of its repository until someone resolves
@@ -80,27 +80,53 @@ function parseArguments(argv) {
   return options;
 }
 
-async function gitSnapshot(cwd) {
+async function gitSnapshot(cwd, { execFile, setupCheck = false } = {}) {
+  const unavailable = error => ({ ok: false, root: "", clean: false, changedEntries: 0, error });
+  let temporary;
   try {
-    const [{ stdout: root }, { stdout: status }] = await Promise.all([
-      execFileAsync("git", ["rev-parse", "--show-toplevel"], { cwd, windowsHide: true }),
-      execFileAsync("git", ["status", "--short"], { cwd, windowsHide: true }),
+    // Keep only the operator's line-ending and symlink settings so that the
+    // diagnostic agrees with Bridge Git on CRLF checkouts.
+    let globalConfigPath;
+    const values = setupCheck ? new Map() : await readUserLineEndingGitConfig({ execFile, failOnLimit: true });
+    if (values.size) {
+      temporary = await mkdtemp(path.join(tmpdir(), "bridge-doctor-git-"));
+      globalConfigPath = path.join(temporary, "gitconfig");
+      await writeFile(globalConfigPath, sanitizedLineEndingGitConfig(values), { flag: "wx", mode: 0o600 });
+    }
+    const git = (args, dir, timeoutMs, env) => runTrustedGit(args, dir, timeoutMs, env, { execFile, globalConfigPath });
+    const controls = await inspectGitControls(cwd, null, [], {
+      runGit: git, buildGitEnv: env => buildTrustedGitEnv(env, { globalConfigPath }),
+    });
+    if (!controls.ok) return unavailable(controls.error);
+    const [rootResult, status] = await Promise.all([
+      git(["rev-parse", "--show-toplevel"], cwd, 15_000),
+      git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], cwd, 15_000),
     ]);
+    if (rootResult.exitCode !== 0 || status.exitCode !== 0) return unavailable(rootResult.stderr || status.stderr);
+    const root = gitOutputPath(rootResult.stdout);
+    const records = status.stdout.split("\0");
+    if (!path.isAbsolute(root) || records.pop() !== "") {
+      return unavailable("Git returned an incomplete or invalid repository status.");
+    }
+    let changedEntries = 0;
+    for (let index = 0; index < records.length; index += 1) {
+      const record = records[index];
+      if (record.length < 4 || record[2] !== " " || (/[RC]/.test(record.slice(0, 2)) && !records[++index])) {
+        return unavailable("Git returned an incomplete or invalid repository status.");
+      }
+      changedEntries += 1;
+    }
     return {
       ok: true,
-      root: root.trim(),
-      clean: !status.trim(),
-      changedEntries: status.trim() ? status.trim().split(/\r?\n/).length : 0,
+      root,
+      clean: changedEntries === 0,
+      changedEntries,
       error: "",
     };
   } catch (error) {
-    return {
-      ok: false,
-      root: "",
-      clean: false,
-      changedEntries: 0,
-      error: String(error?.stderr || error?.message || error).trim(),
-    };
+    return unavailable(error instanceof GitInspectionError ? error.message : "Could not check the repository's Git status.");
+  } finally {
+    if (temporary) await rm(temporary, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
 }
 
@@ -205,7 +231,7 @@ async function runDailyDoctor({ configPath, cwd, claudeConfigPath = defaultClaud
   const startedAt = Date.now();
   const failures = [];
   const warnings = [];
-  const git = await gitSnapshot(cwd);
+  const git = await gitSnapshot(cwd, { setupCheck });
   let entry = null;
   try {
     entry = await loadMcpEntry(configPath);
@@ -292,7 +318,7 @@ function formatReport(report) {
     `Duration: ${report.durationMs} ms`,
     `Integrity: ${report.bridge.integrityMode}`,
     `Server: ${report.bridge.serverPath}`,
-    `Git: ${report.git.ok ? (report.git.clean ? "clean" : `dirty (${report.git.changedEntries} entries)`) : "unavailable"}`,
+    `Git: ${report.git.ok ? (report.git.clean ? "clean" : `dirty (${report.git.changedEntries} entries)`) : `unavailable (${report.git.error})`}`,
     `State: databases=${report.state.databases}, integrityFailures=${report.state.integrityFailures}, foreignKeys=${report.state.foreignKeyViolations}, expiredJobs=${report.state.expiredActiveJobs}, expiredPipelines=${report.state.expiredActivePipelines}, unresolvedIntegrations=${report.state.unresolvedIntegrationOperations ?? 0}, leaselessActiveJobs=${report.state.activeJobsWithoutLease ?? 0}`,
     report.housekeeping
       ? `Housekeeping: worktrees=${report.housekeeping.worktrees}, removableNow=${report.housekeeping.removableWorktrees}, deadDatabases=${report.housekeeping.removableDatabases}, staleRegistryRows=${report.housekeeping.staleRegistryRows}`

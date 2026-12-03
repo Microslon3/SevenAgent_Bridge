@@ -16,7 +16,7 @@ concurrency:
 jobs:
   dependency-audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -24,7 +24,96 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24.x
-      - run: npm audit --omit=dev --package-lock-only --ignore-scripts --audit-level=moderate
+      - name: Verify the npm audit offline
+        run: node --test .github/scripts/audit-dependencies.test.js
+      - name: Audit the tracked npm lockfiles
+        run: npm run audit:dependencies
+      - name: Preserve npm audit reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-dependency-audit
+          path: .test-logs/dependency-audit/npm.json
+          include-hidden-files: true
+
+  rust-dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned RustSec auditor
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit each tracked Cargo lockfile
+        shell: bash
+        run: |
+          output=.test-logs/rust-dependency-audit
+          mkdir -p "$output"
+          git ls-files -z -- '*Cargo.lock' > "$output/lockfiles"
+          mapfile -d '' -t lockfiles < "$output/lockfiles"
+          if ((${#lockfiles[@]} == 0)); then
+            echo 'No tracked Cargo.lock files found'
+            exit 1
+          fi
+          status=0
+          for lockfile in "${lockfiles[@]}"; do
+            echo "RustSec audit: $lockfile"
+            report="$output/$lockfile.json"
+            mkdir -p "$(dirname "$report")"
+            if ! cargo audit --file "$lockfile" --json > "$report"; then
+              echo "RustSec audit failed or reported findings for $lockfile"
+              status=1
+            fi
+          done
+          exit "$status"
+      - name: Preserve RustSec audit reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rust-dependency-audit
+          path: .test-logs/rust-dependency-audit/**/*.json
+          include-hidden-files: true
+
+  rust-core:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.88.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.x
+      - run: rustup toolchain install 1.88.0 --profile minimal
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run test:rust
+
+  rust-windows-guard:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.88.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.x
+      - run: rustup toolchain install 1.88.0 --profile minimal
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run test:rust:windows-guard
 
   test:
     strategy:

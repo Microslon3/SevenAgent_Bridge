@@ -1,17 +1,73 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { parse } from "smol-toml";
+import { parse, stringify } from "smol-toml";
 import { runInstall } from "../bin/install.js";
+import { hashContent } from "../bin/skill-package.js";
+import { getTrustedGitExecutable } from "../lib/git-executable.js";
+import { assertConfiguredProjectState } from "../lib/state/project-paths.js";
+import { createStateCrypto } from "../lib/state/crypto.js";
 import * as setupModule from "../bin/setup.js";
 
 const { parseArguments, runSetup } = setupModule;
 
 const setup = fileURLToPath(new URL("../bin/setup.js", import.meta.url));
+
+test("project state is scoped to the absolute checkout in a private user directory", async (t) => {
+  const { root, project, home, env, options, dependencies } = await fixture(t);
+  const other = path.join(root, "another", path.basename(project));
+  await mkdir(other, { recursive: true });
+  const first = options().stateDir;
+  const second = parseArguments(["--project-dir", other], env).stateDir;
+  assert.equal(first, options().stateDir);
+  assert.ok(path.relative(home, first) && !path.relative(home, first).startsWith(".."));
+  assert.ok(path.relative(project, first).startsWith(".."));
+  assert.notEqual(first, second);
+  assert.equal(await runSetup(options("--yes"), dependencies), 0);
+  assert.equal(await runSetup(parseArguments(["--project-dir", other, "--yes"], env), {
+    ...dependencies, healthRun: () => ({ status: 0 }),
+  }), 0);
+  for (const checkout of [project, other]) {
+    const config = parse(await readFile(path.join(checkout, ".codex", "config.toml"), "utf8"));
+    const configured = { ...env, ...config.mcp_servers.opencode.env };
+    await assertConfiguredProjectState(configured);
+    await assert.rejects(assertConfiguredProjectState({ ...configured, CODEX_OPENCODE_STATE_DIR: checkout }), /unexpected private state/);
+  }
+});
+
+test("project setup refuses an external state root that links back inside the checkout", async (t) => {
+  const { project, options, dependencies } = await fixture(t);
+  const destination = options().stateDir;
+  await mkdir(path.dirname(destination), { recursive: true });
+  await symlink(project, destination, process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(runSetup(options("--yes"), dependencies), /outside|link or junction/);
+  assert.deepEqual(await readdir(project), []);
+});
+
+test("project setup rejects a private home inside a linked checkout and supports managed worktrees", async (t) => {
+  const { root, project, env, options, dependencies } = await fixture(t);
+  const linked = path.join(root, "linked-worktree");
+  const gitEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !name.toUpperCase().startsWith("GIT_")));
+  Object.assign(gitEnv, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(root, "no-global-config") });
+  const git = getTrustedGitExecutable();
+  for (const args of [["init", "-q"], ["-c", "user.name=Bridge Fixture", "-c", "user.email=fixture@example.invalid",
+    "commit", "--allow-empty", "--no-gpg-sign", "-qm", "fixture"], ["worktree", "add", "--detach", linked]]) {
+    assert.equal(spawnSync(git, args, { cwd: project, env: gitEnv, windowsHide: true }).status, 0);
+  }
+  const linkedEnv = { ...env, USERPROFILE: linked, HOME: linked };
+  await assert.rejects(runSetup(parseArguments(["--project-dir", project, "--yes"], linkedEnv), { ...dependencies, env: linkedEnv }),
+    /outside the checkout and its Git worktrees/);
+  assert.deepEqual(await readdir(linked), [".git"]);
+  assert.equal(await runSetup(options("--yes"), dependencies), 0);
+  const managed = path.join(options().stateDir, "worktrees", "managed-worktree");
+  assert.equal(spawnSync(git, ["worktree", "add", "--detach", managed], { cwd: project, env: gitEnv, windowsHide: true }).status, 0);
+  const config = parse(await readFile(path.join(project, ".codex", "config.toml"), "utf8"));
+  await assertConfiguredProjectState({ ...env, ...config.mcp_servers.opencode.env });
+});
 
 async function snapshot(root) {
   const contents = {};
@@ -23,7 +79,8 @@ async function snapshot(root) {
 }
 
 async function fixture(t) {
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), "bridge-project-setup-")));
+  // The host's system temp can itself sit under a Git checkout (for example a home repository).
+  const root = await realpath(await mkdtemp(path.join(path.dirname(path.dirname(path.dirname(setup))), "bridge-project-setup-")));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const project = path.join(root, "Selected project");
   const home = path.join(root, "home");
@@ -61,11 +118,98 @@ async function fixture(t) {
   return { root, project, home, env, originalHome, options, dependencies, calls };
 }
 
+async function legacyFixture(t) {
+  let db;
+  t.after(() => db?.close());
+  const instance = await fixture(t);
+  const { project, options, dependencies } = instance;
+  const config = path.join(project, ".codex", "config.toml");
+  const source = path.join(project, ".codex", "codex-opencode-mcp");
+  const destination = options().stateDir;
+  assert.equal(await runSetup(options("--yes"), dependencies), 0);
+  await rename(destination, source);
+  const previous = parse(await readFile(config, "utf8"));
+  const entry = previous.mcp_servers.opencode;
+  delete entry.env.CODEX_OPENCODE_PROJECT_DIR;
+  Object.assign(entry.env, { CODEX_OPENCODE_STATE_DIR: source,
+    XDG_DATA_HOME: path.join(source, "opencode-data"), XDG_STATE_HOME: path.join(source, "opencode-state"),
+    XDG_CACHE_HOME: path.join(source, "opencode-cache") });
+  const oldConfig = stringify(previous);
+  await writeFile(config, oldConfig);
+  const manifestPath = path.join(source, "installation-manifest.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  const managed = parse(oldConfig).mcp_servers.opencode;
+  delete managed.env.CODEX_OPENCODE_REQUIRE_RUNTIME_MODEL_EVIDENCE;
+  manifest.projectMcpEntrySha256 = hashContent(JSON.stringify(managed));
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  const crypto = root => createStateCrypto({ effectiveBridgeStateDirectory: () => root, assertNoLinkedPath: async () => {}, CONFIG: {} });
+  const request = { prompt: "synthetic queue record" };
+  const encrypted = await crypto(source).encryptQueueRequest(request, "job-fixture");
+  const sqlite = path.join(source, "bridge-state.sqlite");
+  db = new DatabaseSync(sqlite);
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE opencode_jobs (job_id TEXT, request_encrypted TEXT);");
+  db.prepare("INSERT INTO opencode_jobs VALUES (?, ?)").run("job-fixture", encrypted);
+  const authDir = path.join(source, "opencode-data", "opencode");
+  await mkdir(authDir, { recursive: true });
+  const authBytes = '{"fixture":"synthetic credential"}';
+  await writeFile(path.join(authDir, "auth.json"), authBytes);
+  const v2 = new DatabaseSync(path.join(authDir, "opencode.db"));
+  try { v2.exec("CREATE TABLE credential (active INTEGER); INSERT INTO credential VALUES (1)"); }
+  finally { v2.close(); }
+  return { ...instance, config, oldConfig, source, destination, authBytes, request, crypto, db };
+}
+
+test("migration previews without writing and preserves synthetic V1, V2, queue and key state", async (t) => {
+  const { options, dependencies, config, oldConfig, source, destination, authBytes, request, crypto } = await legacyFixture(t);
+  const output = [];
+  const logged = { ...dependencies, log: line => output.push(line) };
+  assert.equal(await runSetup(options("--migrate-project-state", "--dry-run"), logged), 0);
+  assert.match(output.join("\n"), /migration.*preview/i);
+  assert.equal(output.some(line => line.includes("synthetic credential")), false);
+  assert.equal(await readFile(config, "utf8"), oldConfig);
+  await assert.rejects(readdir(destination), { code: "ENOENT" });
+  assert.equal(await runSetup(options("--migrate-project-state", "--yes"), logged), 0);
+  assert.equal(parse(await readFile(config, "utf8")).mcp_servers.opencode.env.CODEX_OPENCODE_STATE_DIR, destination);
+  assert.equal(await readFile(path.join(destination, "opencode-data", "opencode", "auth.json"), "utf8"), authBytes);
+  const v2 = new DatabaseSync(path.join(destination, "opencode-data", "opencode", "opencode.db"), { readOnly: true });
+  try { assert.equal(v2.prepare("SELECT active FROM credential").get().active, 1); } finally { v2.close(); }
+  const migrated = new DatabaseSync(path.join(destination, "bridge-state.sqlite"), { readOnly: true });
+  try {
+    const row = migrated.prepare("SELECT * FROM opencode_jobs").get();
+    assert.deepEqual(await crypto(destination).decryptQueueRequest(row.request_encrypted, row.job_id), request);
+  } finally { migrated.close(); }
+  assert.deepEqual(await readFile(path.join(destination, "queue-request.key")), await readFile(path.join(source, "queue-request.key")));
+  assert.equal(await runSetup(options("--yes"), dependencies), 0);
+  assert.equal(await readFile(path.join(destination, "opencode-data", "opencode", "auth.json"), "utf8"), authBytes);
+  assert.equal(await readFile(path.join(source, "opencode-data", "opencode", "auth.json"), "utf8"), authBytes);
+});
+
+test("migration reports locked or conflicting state before replacing project registration", async (t) => {
+  const { options, dependencies, config, oldConfig, destination, db } = await legacyFixture(t);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    await assert.rejects(runSetup(options("--migrate-project-state", "--yes"), dependencies), /migration.*(?:locked|busy)/i);
+    assert.equal(await readFile(config, "utf8"), oldConfig);
+  } finally { db.exec("ROLLBACK"); }
+  await mkdir(destination);
+  await assert.rejects(runSetup(options("--migrate-project-state", "--yes"), dependencies), /migration.*destination/i);
+  assert.equal(await readFile(config, "utf8"), oldConfig);
+});
+
+test("interrupted migration before registration leaves the legacy installation recoverable", async (t) => {
+  const { options, dependencies, config, oldConfig, source, authBytes } = await legacyFixture(t);
+  await assert.rejects(runSetup(options("--migrate-project-state", "--yes"), { ...dependencies,
+    beforeWrite: async file => { if (file.kind === "codex") throw new Error("synthetic pre-switch interruption"); },
+  }), /migration failed during registration/i);
+  assert.equal(await readFile(config, "utf8"), oldConfig);
+  assert.equal(await readFile(path.join(source, "opencode-data", "opencode", "auth.json"), "utf8"), authBytes);
+});
+
 test("project setup applies a Codex-only entry in the project and leaves client homes intact", async (t) => {
   const { root, project, home, originalHome, options, dependencies, calls } = await fixture(t);
   const codex = path.join(project, ".codex");
   const config = path.join(codex, "config.toml");
-  const stateDir = path.join(codex, "codex-opencode-mcp");
+  const stateDir = options().stateDir;
   const runtime = path.join(codex, "opencode-bridge-runtime");
   const prior = '# preserve project settings\r\nmodel = "example"\r\n[mcp_servers.other]\r\ncommand = "existing"\r\n';
   await mkdir(codex);
@@ -74,8 +218,11 @@ test("project setup applies a Codex-only entry in the project and leaves client 
   const rustCore = path.join(project, process.platform === "win32" ? "bridge-core.exe" : "bridge-core");
   await writeFile(rustCore, "configured helper fixture");
   dependencies.env.CODEX_OPENCODE_RUST_CORE = rustCore;
+  const gitExecutable = getTrustedGitExecutable();
+  dependencies.env.CODEX_OPENCODE_GIT_EXECUTABLE = gitExecutable;
+  delete dependencies.commands.git;
   assert.equal(await runSetup(options("--yes", "--skills"), dependencies), 0);
-  assert.deepEqual(calls, [["git", "--version"], ["opencode", "--version"], ["codex", "--version"]]);
+  assert.deepEqual(calls, [[gitExecutable, "--version"], ["opencode", "--version"], ["codex", "--version"]]);
   const text = await readFile(config, "utf8");
   assert.ok(text.startsWith(prior));
   const { opencode, other } = parse(text).mcp_servers;
@@ -85,6 +232,7 @@ test("project setup applies a Codex-only entry in the project and leaves client 
   assert.equal(opencode.env.CODEX_HOME, undefined);
   assert.equal(opencode.env.CODEX_OPENCODE_STATE_DIR, stateDir);
   assert.equal(opencode.env.CODEX_OPENCODE_RUST_CORE, rustCore);
+  assert.equal(opencode.env.CODEX_OPENCODE_GIT_EXECUTABLE, gitExecutable);
   assert.equal(opencode.env.XDG_CONFIG_HOME, runtime);
   assert.equal(opencode.env.XDG_DATA_HOME, path.join(stateDir, "opencode-data"));
   assert.equal(opencode.env.XDG_STATE_HOME, path.join(stateDir, "opencode-state"));
@@ -97,13 +245,15 @@ test("project setup applies a Codex-only entry in the project and leaves client 
   assert.equal(runtimeConfig.plugin, undefined);
   const manifest = JSON.parse(await readFile(path.join(stateDir, "installation-manifest.json"), "utf8"));
   assert.deepEqual(manifest.standaloneDelegates, []);
-  for (const { file } of manifest.files) assert.ok(file.startsWith(project + path.sep), file);
+  for (const { file } of manifest.files) assert.ok(file.startsWith(project + path.sep) || file === path.join(stateDir, "installation-manifest.json"), file);
   assert.deepEqual((await readdir(path.join(project, ".agents", "skills"))).sort(),
     ["bridge-delegate-opencode", "bridge-execute", "bridge-learn", "bridge-orchestrator", "bridge-plan"]);
   const after = await snapshot(project);
   assert.equal(await runSetup(options("--yes", "--skills"), dependencies), 0);
   assert.deepEqual(await snapshot(project), after);
-  assert.deepEqual(await snapshot(home), originalHome);
+  const { [path.basename(options().base)]: state, ...clientHomes } = await snapshot(home);
+  assert.ok(state);
+  assert.deepEqual(clientHomes, originalHome);
   assert.deepEqual((await readdir(root)).sort(), ["Selected project", "home"]);
 });
 
@@ -120,8 +270,10 @@ test("project preview and a failed verification leave config and skill files int
   assert.deepEqual(await snapshot(project), before);
   await assert.rejects(runSetup(options("--yes"), { ...dependencies, healthRun: () => ({ status: 1 }) }), /rolled back safely/);
   assert.equal(await readFile(config, "utf8"), 'model = "keep"\n');
-  assert.deepEqual(await snapshot(home), originalHome);
-  const state = path.join(codex, "codex-opencode-mcp");
+  const { [path.basename(options().base)]: privateState, ...clientHomes } = await snapshot(home);
+  assert.ok(privateState);
+  assert.deepEqual(clientHomes, originalHome);
+  const state = options().stateDir;
   assert.deepEqual(await readdir(state), []);
   assert.deepEqual(await readdir(path.join(codex, "opencode-bridge-runtime", "opencode", "agents")), []);
 });
@@ -209,7 +361,7 @@ test("the public bootstrap directs project setup to its CLI before prompting, pr
 
 test("project subprocesses receive a disposable home and no ambient Git or credential settings", async (t) => {
   const { root, project, home, originalHome, options, dependencies } = await fixture(t);
-  const stateDir = path.join(project, ".codex", "codex-opencode-mcp");
+  const stateDir = options().stateDir;
   const ambient = {
     GIT_INDEX_FILE: path.join(home, "alternate-index"), GIT_OBJECT_DIRECTORY: path.join(home, "alternate-objects"),
     GIT_TRACE: path.join(home, "git-trace"), GIT_CONFIG_GLOBAL: path.join(home, "ambient-git-config"),
@@ -249,7 +401,9 @@ test("project subprocesses receive a disposable home and no ambient Git or crede
     },
   }), 0);
   assert.deepEqual(checks, ["version", "version", "version", "health"]);
-  assert.deepEqual(await snapshot(home), originalHome);
+  const { [path.basename(options().base)]: state, ...clientHomes } = await snapshot(home);
+  assert.ok(state);
+  assert.deepEqual(clientHomes, originalHome);
 });
 
 test("project preview never displays preexisting Codex config values", async (t) => {

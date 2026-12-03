@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { chooseInstallArguments } from "../bin/install-choices.js";
 import { runInstall } from "../bin/install.js";
-import { parseArguments } from "../bin/setup.js";
+import { parseArguments, runSetup } from "../bin/setup.js";
 
 const choose = async (argv, answers) => {
   const prompts = [], messages = [], pending = [...answers];
@@ -55,4 +55,12 @@ test("non-TTY interactive runs refuse before probing; help and --yes never open 
   assert.equal(await runInstall(["--help", "--yes"], { ask: async () => { asked = true; throw new Error("unexpected question"); }, log: line => logs.push(line) }), 0);
   assert.equal(asked, false);
   assert.match(logs.join("\n"), /cursor/);
+});
+
+test("Windows setup refuses the original OpenCode relay before probes or writes", { skip: process.platform !== "win32" }, async () => {
+  for (const original of ["opencode", "all"]) {
+    const options = parseArguments(["--dry-run", "--client", "codex", "--standalone-delegates", original]);
+    await assert.rejects(runSetup(options), /original opencode-delegate is unavailable.*on Windows/);
+  }
+  assert.deepEqual(parseArguments(["--delegates", "opencode"]).delegates, ["opencode"]);
 });

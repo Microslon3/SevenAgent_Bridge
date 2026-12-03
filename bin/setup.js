@@ -13,9 +13,11 @@ import { isMainModule, requireSelfTestRun, selfTestPassed } from "./main-module.
 import { recordCliFailure, redactCliText } from "./ops-log.js";
 import { renderSkills, hashContent, SKILL_PACKAGE_VERSION, selectStandaloneDelegates } from "./skill-package.js";
 import { isFullyQualifiedWindowsExe } from "../lib/windows-process-guard.js";
+import { GIT_EXECUTABLE_ENV, resolveTrustedGitExecutable } from "../lib/git-executable.js";
+import { assertProjectStatePlacement, checkPrivateProjectDirectory, lstatIfPresent, projectStatePaths } from "../lib/state/project-paths.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const USAGE = "node bin/setup.js [--project-dir <absolute-directory>] [--yes] [--dry-run] [--client auto|codex|claude|both|cursor|<comma-separated clients>] [--skip-claude-code] [--profile pure|gemini] [--v2-plugin-package-root <absolute-npm-prefix>] [--opencode-data-home <dir>] [--opencode-state-home <dir>] [--opencode-executable <absolute-native-path>] [--runtime-dir <dir>] [--state-dir <dir>] [--codex-home <dir>] [--claude-config <file>] [--cursor-config <file>] [--cursor-home <dir>] [--provider-limit N] [--skills] [--workers opencode,codex,pi] [--pi-safety deny|unsandboxed-worktree] [--delegates opencode,codex,pi|none] [--standalone-delegates all|<keys>|none] [--self-test]";
+const USAGE = "node bin/setup.js [--project-dir <absolute-directory>] [--yes] [--dry-run] [--client auto|codex|claude|both|cursor|<comma-separated clients>] [--skip-claude-code] [--profile pure|gemini] [--v2-plugin-package-root <absolute-npm-prefix>] [--v2-plugin-tree-sha256 <approved-sha256>] [--opencode-data-home <dir>] [--opencode-state-home <dir>] [--opencode-executable <absolute-native-path>] [--runtime-dir <dir>] [--state-dir <dir>] [--codex-home <dir>] [--claude-config <file>] [--cursor-config <file>] [--cursor-home <dir>] [--provider-limit N] [--skills] [--workers opencode,codex,pi] [--pi-safety deny|unsandboxed-worktree] [--delegates opencode,codex,pi|none] [--standalone-delegates all|<keys>|none] [--self-test]";
 requireSelfTestRun(import.meta.url);
 // The OpenCode version the managed profiles were reviewed and tested on (the Gemini
 // profile's plugin manifest pins exactly this one).
@@ -25,7 +27,8 @@ const OPENCODE_V2_PLUGIN = "@cortexkit/opencode-antigravity-auth@3.0.19";
 const OPENCODE_V2_GEMINI_MODEL = "google/antigravity-gemini-3.8-flash@high";
 const PROJECT_USER_ENV = ["CODEX_OPENCODE_MODEL_ALLOWLIST", "CODEX_OPENCODE_REQUIRE_RUNTIME_MODEL_EVIDENCE",
   "CODEX_OPENCODE_PASSTHROUGH_ENV", "CODEX_OPENCODE_ALLOW_SENSITIVE_ENV"];
-const PROJECT_SUBPROCESS_ENV = new Set(["COMSPEC", "LANG", "LC_ALL", "LC_CTYPE", "NO_COLOR", "PATH", "PATHEXT", "SYSTEMROOT", "TZ", "WINDIR"]);
+const PROJECT_SUBPROCESS_ENV = new Set(["COMSPEC", "LANG", "LC_ALL", "LC_CTYPE", "NO_COLOR", "PATH", "PATHEXT",
+  "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "SYSTEMROOT", "TZ", "WINDIR", GIT_EXECUTABLE_ENV]);
 
 function isFullyQualifiedProjectPath(value, paths = path) {
   return paths.isAbsolute(value) && (paths.sep !== "\\" || paths.parse(value).root.length > 1);
@@ -33,7 +36,7 @@ function isFullyQualifiedProjectPath(value, paths = path) {
 
 function parseArguments(argv, env = process.env) {
   const options = { yes: false, dryRun: false, skipClaudeCode: false, client: "auto", profile: "pure", providerLimit: 2, selfTest: false };
-  const valued = { "--project-dir": "projectDir", "--client": "client", "--profile": "profile", "--runtime-dir": "runtimeDir", "--state-dir": "stateDir", "--codex-home": "codexHome", "--claude-config": "claudeConfigPath", "--cursor-config": "cursorConfigPath", "--cursor-home": "cursorHome", "--provider-limit": "providerLimit", "--host-home": "hostHome", "--claude-home": "claudeHome", "--delegates": "delegates", "--standalone-delegates": "standaloneDelegates", "--workers": "workers", "--pi-safety": "piSafety", "--v2-plugin-package-root": "v2PluginPackageRoot", "--opencode-data-home": "opencodeDataHome", "--opencode-state-home": "opencodeStateHome" };
+  const valued = { "--project-dir": "projectDir", "--client": "client", "--profile": "profile", "--runtime-dir": "runtimeDir", "--state-dir": "stateDir", "--codex-home": "codexHome", "--claude-config": "claudeConfigPath", "--cursor-config": "cursorConfigPath", "--cursor-home": "cursorHome", "--provider-limit": "providerLimit", "--host-home": "hostHome", "--claude-home": "claudeHome", "--delegates": "delegates", "--standalone-delegates": "standaloneDelegates", "--workers": "workers", "--pi-safety": "piSafety", "--v2-plugin-package-root": "v2PluginPackageRoot", "--v2-plugin-tree-sha256": "v2PluginTreeSha256", "--opencode-data-home": "opencodeDataHome", "--opencode-state-home": "opencodeStateHome" };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--opencode-executable") {
@@ -48,15 +51,18 @@ function parseArguments(argv, env = process.env) {
     else if (arg === "--skip-claude-code") options.skipClaudeCode = true;
     else if (arg === "--self-test") options.selfTest = true;
     else if (arg === "--skills") options.packageSkills = true;
+    else if (arg === "--migrate-project-state") options.migrateProjectState = true;
     else if (arg === "--help" || arg === "-h") options.help = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
   const home = (process.platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME) || homedir();
+  if (options.migrateProjectState && !options.projectDir) throw new Error("--migrate-project-state requires --project-dir.");
+  if (options.migrateProjectState && !options.dryRun && !options.yes) throw new Error("Preview project state migration with --dry-run, then pass --yes to apply it.");
   if (options.projectDir !== undefined) {
     if (!isFullyQualifiedProjectPath(options.projectDir)) throw new Error("--project-dir requires a fully qualified absolute directory.");
     options.projectDir = path.resolve(options.projectDir);
     const conflictingFlags = ["--runtime-dir", "--state-dir", "--codex-home", "--host-home", "--claude-config", "--claude-home",
-      "--cursor-config", "--cursor-home", "--opencode-data-home", "--opencode-state-home", "--v2-plugin-package-root"];
+      "--cursor-config", "--cursor-home", "--opencode-data-home", "--opencode-state-home", "--v2-plugin-package-root", "--v2-plugin-tree-sha256"];
     const conflict = conflictingFlags.find(flag => options[valued[flag]] !== undefined);
     if (conflict) throw new Error(`--project-dir sets local paths and cannot be combined with ${conflict}.`);
     if (argv.includes("--client") && options.client !== "codex") throw new Error("--project-dir supports only --client codex.");
@@ -80,6 +86,12 @@ function parseArguments(argv, env = process.env) {
   if (options.v2PluginPackageRoot && !path.isAbsolute(options.v2PluginPackageRoot)) throw new Error("--v2-plugin-package-root requires an absolute npm-prefix directory.");
   if (options.v2PluginPackageRoot) options.v2PluginPackageRoot = path.resolve(options.v2PluginPackageRoot);
   if (options.v2PluginPackageRoot && options.profile !== "gemini") throw new Error("--v2-plugin-package-root is only used by --profile gemini.");
+  if (options.v2PluginTreeSha256 !== undefined) {
+    if (options.profile !== "gemini" || !/^[a-f0-9]{64}$/i.test(options.v2PluginTreeSha256)) {
+      throw new Error("--v2-plugin-tree-sha256 requires an approved SHA-256 digest and --profile gemini.");
+    }
+    options.v2PluginTreeSha256 = options.v2PluginTreeSha256.toLowerCase();
+  }
   for (const name of ["opencodeDataHome", "opencodeStateHome"]) {
     if (options[name] && !path.isAbsolute(options[name])) throw new Error(`--${name === "opencodeDataHome" ? "opencode-data-home" : "opencode-state-home"} requires an absolute directory.`);
     if (options[name]) options[name] = path.resolve(options[name]);
@@ -96,9 +108,7 @@ function parseArguments(argv, env = process.env) {
   options.runtimeDir = path.resolve(options.runtimeDir || path.join(options.codexHome, "opencode-bridge-runtime"));
   options.stateDir = path.resolve(options.stateDir || path.join(options.codexHome, "codex-opencode-mcp"));
   if (options.projectDir) {
-    options.opencodeDataHome = path.join(options.stateDir, "opencode-data");
-    options.opencodeStateHome = path.join(options.stateDir, "opencode-state");
-    options.opencodeCacheHome = path.join(options.stateDir, "opencode-cache");
+    Object.assign(options, projectStatePaths(path.resolve(home), options.projectDir));
   }
   options.claudeConfigPath = path.resolve(options.claudeConfigPath || path.join(env.CLAUDE_CONFIG_DIR || home, ".claude.json"));
   options.configPath = path.join(options.codexHome, "config.toml");
@@ -224,8 +234,18 @@ function checkPrerequisites(options, { env, log, commands = {}, run = runCommand
   const clientProbes = options.projectDir ? ["codex"]
     : options.client !== "cursor" || options.workers?.includes("codex") || options.delegates?.includes("codex") ? ["codex", "claude"] : [];
   for (const name of ["git", "opencode", ...clientProbes]) {
-    found[name] = Object.hasOwn(commands, name) ? commands[name] : findCommand(name === "opencode"
-      ? options.opencodeExecutable || env.CODEX_OPENCODE_EXECUTABLE || name : name, env);
+    if (Object.hasOwn(commands, name)) {
+      found[name] = commands[name];
+    } else if (name === "git") {
+      try {
+        found.git = { command: resolveTrustedGitExecutable(env), args: [] };
+      } catch (error) {
+        log(`git: ${error.message}`);
+        found.git = null;
+      }
+    } else {
+      found[name] = findCommand(name === "opencode" ? options.opencodeExecutable || env.CODEX_OPENCODE_EXECUTABLE || name : name, env);
+    }
     // OpenCode eagerly mkdirs <XDG_CONFIG_HOME>/opencode even for --version.
     // In a dry run use the checkout's already-existing opencode directory, so
     // probing its version cannot create the planned runtime as a side effect.
@@ -347,6 +367,7 @@ async function verifyProjectSetup(options, { commands, baseEnv, log, healthRun =
   const fixture = await mkdtemp(path.join(tmpdir(), "bridge-project-verification-"));
   try {
     const env = projectSubprocessEnvironment(baseEnv, fixture, options.stateDir);
+    if (path.isAbsolute(commands.git.command) && !commands.git.args.length) env[GIT_EXECUTABLE_ENV] = commands.git.command;
     const repo = path.join(fixture, "repo");
     const initialized = runCommand(commands.git, ["init", "-q", repo], env);
     if (initialized.error || initialized.status !== 0) {
@@ -363,6 +384,9 @@ async function verifyProjectSetup(options, { commands, baseEnv, log, healthRun =
 }
 
 async function runSetup(options, dependencies = {}) {
+  if (process.platform === "win32" && options.standaloneDelegates?.includes("opencode")) {
+    throw new Error("The original opencode-delegate is unavailable through Bridge setup on Windows because its relay runs through a shell. Select other originals explicitly or use the managed --delegates opencode option.");
+  }
   const log = dependencies.log || ((line) => process.stdout.write(`${line}\n`));
   const projectMode = Boolean(options.projectDir);
   const transactional = projectMode || options.packageSkills;
@@ -400,6 +424,10 @@ async function runSetup(options, dependencies = {}) {
       const canonical = await realpath(userPath).catch(error => { if (error.code === "ENOENT" || error.code === "ENOTDIR") return null; throw error; });
       if (canonical && !path.relative(canonical, destination)) throw new Error("--project-dir must not use the global Codex or user home configuration.");
     }
+    Object.assign(options, projectStatePaths(options.hostHome, await realpath(options.projectDir)));
+    const { runTrustedGit } = await import("../lib/git-control.js");
+    await assertProjectStatePlacement(options.projectDir, options, runTrustedGit);
+    await checkPrivateProjectDirectory(options.base);
     const openCodeHomes = [options.opencodeDataHome, options.opencodeStateHome, options.opencodeCacheHome];
     for (const file of [options.configPath, options.runtimeDir, ...openCodeHomes.map(home => path.join(home, "opencode"))]) {
       await assertNoLinkedComponents(file);
@@ -413,6 +441,30 @@ async function runSetup(options, dependencies = {}) {
   await assertNoPendingSetup(options.stateDir);
   const { clientToolTimeoutSeconds, rewriteCodexConfig, rewriteClaudeConfig, repinnableLibSha256, repinnableServerSha256, syncClaudeCodeEntry, replaceConfigAtomically } = await import("./release-activate.js");
   const { parse: parseToml, stringify: stringifyToml } = await import("smol-toml");
+  const original = await optionalText(options.configPath);
+  let projectEntry;
+  let migration;
+  if (projectMode) {
+    if (original !== null) {
+      try { projectEntry = parseToml(original, { integersAsBigInt: "asNeeded" }).mcp_servers?.opencode; }
+      catch { throw new Error(`Could not parse the existing project Codex config as TOML: ${options.configPath}`); }
+    }
+    const legacy = path.join(options.codexHome, "codex-opencode-mcp");
+    const registered = projectEntry?.env?.CODEX_OPENCODE_STATE_DIR;
+    const isLegacy = typeof registered === "string" && path.isAbsolute(registered) && !path.relative(legacy, registered);
+    const isCurrent = typeof registered === "string" && path.isAbsolute(registered) && !path.relative(options.stateDir, registered);
+    if (isLegacy && !options.migrateProjectState) {
+      throw new Error("This project uses legacy state. Preview with --migrate-project-state --dry-run before switching its registration.");
+    }
+    if (isLegacy) {
+      await assertNoPendingSetup(legacy);
+      const { planProjectStateMigration } = await import("./project-state-migration.js");
+      migration = await planProjectStateMigration(legacy, options.stateDir);
+    } else {
+      if (options.migrateProjectState && !isCurrent) throw new Error("Project state migration requires the original managed project registration.");
+      await checkPrivateProjectDirectory(options.stateDir);
+    }
+  }
   const { resolvePluginManifestEntryPath } = await import("./plugin-manifest-paths.js");
   const { createHash } = await import("node:crypto");
   const hash = (content) => createHash("sha256").update(content).digest("hex");
@@ -438,6 +490,8 @@ async function runSetup(options, dependencies = {}) {
     ...(checked.commands?.openCodeMajor === "2" ? { CODEX_OPENCODE_CLI_MAJOR: "2" } : {}),
     ...(checked.commands?.opencode?.command && path.isAbsolute(checked.commands.opencode.command)
       && !checked.commands.opencode.args?.length ? { CODEX_OPENCODE_EXECUTABLE: checked.commands.opencode.command } : {}),
+    ...(checked.commands?.git?.command && path.isAbsolute(checked.commands.git.command)
+      && !checked.commands.git.args?.length ? { [GIT_EXECUTABLE_ENV]: checked.commands.git.command } : {}),
     XDG_CONFIG_HOME: options.runtimeDir,
     ...(options.opencodeDataHome ? { XDG_DATA_HOME: options.opencodeDataHome } : {}),
     ...(options.opencodeStateHome ? { XDG_STATE_HOME: options.opencodeStateHome } : {}),
@@ -445,6 +499,7 @@ async function runSetup(options, dependencies = {}) {
     CODEX_OPENCODE_AGENT_DIR: path.join(runtime, "agents"),
     CODEX_OPENCODE_SKILL_DIR: path.join(runtime, "skills"),
     CODEX_OPENCODE_STATE_DIR: options.stateDir,
+    ...(projectMode ? { CODEX_OPENCODE_PROJECT_DIR: options.projectDir } : {}),
     CODEX_OPENCODE_ALLOW_EXTERNAL_PLUGINS: "false",
     CODEX_OPENCODE_WORKTREE_MODE: "write",
     CODEX_OPENCODE_WORKTREE_ROOT: "global",
@@ -467,8 +522,9 @@ async function runSetup(options, dependencies = {}) {
   const manifestPath = path.join(options.stateDir, "installation-manifest.json");
   let previousManifest = null;
   if (transactional) {
-    await assertNoLinkedComponents(manifestPath);
-    const text = await optionalText(manifestPath);
+    const installedManifest = migration ? path.join(migration.source, "installation-manifest.json") : manifestPath;
+    await assertNoLinkedComponents(installedManifest);
+    const text = await optionalText(installedManifest);
     if (text !== null) {
       previousManifest = JSON.parse(text);
       if (previousManifest.version !== 1 || !Array.isArray(previousManifest.files)) throw new Error(`Invalid installation manifest: ${manifestPath}`);
@@ -500,8 +556,11 @@ async function runSetup(options, dependencies = {}) {
     delete parsed.plugin;
     if (isV2) parsed.plugins = [];
     if (options.profile === "gemini") {
-      const { inspectV2PluginPackageRoot } = await import("../lib/v2-plugin-package.js");
+      const { inspectV2PluginPackageRoot, verifyApprovedV2PluginTree } = await import("../lib/v2-plugin-package.js");
+      if (!options.v2PluginPackageRoot) throw new Error("OpenCode V2 Gemini requires an explicit --v2-plugin-package-root.");
+      await assertNoLinkedComponents(options.v2PluginPackageRoot);
       v2Plugin = await inspectV2PluginPackageRoot(options.v2PluginPackageRoot, OPENCODE_V2_PLUGIN);
+      verifyApprovedV2PluginTree(v2Plugin, options.v2PluginTreeSha256);
       const pluginRelative = path.relative(path.resolve(options.runtimeDir), v2Plugin.root);
       const pluginIsOutsideRuntime = pluginRelative === ".." || pluginRelative.startsWith(`..${path.sep}`) || path.isAbsolute(pluginRelative);
       if (!pluginRelative || !pluginIsOutsideRuntime) {
@@ -586,13 +645,8 @@ async function runSetup(options, dependencies = {}) {
     bridgeEnv.CODEX_OPENCODE_EXPECTED_PLUGIN_MANIFEST_SHA256 = hash(v2ManifestContent);
     log(`V2 Gemini profile: ${OPENCODE_V2_PLUGIN}; package tree, config, settings, agents and skills are hash-pinned. Complete Antigravity pool browser login in this isolated profile before Gemini inference.`);
   }
-  const original = await optionalText(options.configPath);
-  let projectEntry;
-  if (projectMode && original !== null) {
-    try { projectEntry = parseToml(original, { integersAsBigInt: "asNeeded" }).mcp_servers?.opencode; }
-    catch { throw new Error(`Could not parse the existing project Codex config as TOML: ${options.configPath}`); }
-  }
   const ownedProjectEntry = projectEntry !== undefined && previousManifest?.projectMcpEntrySha256 === projectEntryHash(projectEntry);
+  if (migration && !ownedProjectEntry) throw new Error("Project state migration refused an unowned or modified project registration.");
   if (ownedProjectEntry) {
     for (const key of PROJECT_USER_ENV) {
       if (typeof projectEntry.env?.[key] === "string") bridgeEnv[key] = projectEntry.env[key];
@@ -672,7 +726,14 @@ async function runSetup(options, dependencies = {}) {
       ...(projectMode ? { projectMcpEntrySha256: projectEntryHash(rewritten.entry) } : {}),
       files: [...inventory.values()].sort((a, b) => a.file.localeCompare(b.file)), backups: previousManifest?.backups || [] }, null, 2) + "\n", "manifest");
   }
-  if (projectMode) log("Keep the machine-specific .codex/config.toml, .codex/opencode-bridge-runtime/, .codex/codex-opencode-mcp/ and any installed .agents/skills/ files out of version control. The project state can contain provider credentials after sign-in.");
+  if (projectMode) {
+    log(`Private project state: ${options.stateDir}`);
+    log("Keep the machine-specific .codex/config.toml, .codex/opencode-bridge-runtime/ and any installed .agents/skills/ files out of version control.");
+  }
+  if (migration) {
+    log(`Project state migration ${options.dryRun ? "preview" : "plan"}: ${migration.source} -> ${migration.destination}`);
+    log(`SQLite databases: ${migration.databases.length}. Close Codex, OpenCode and queue workers before applying. The legacy state is retained for recovery.`);
+  }
   if (files.length) for (const file of files) {
     if (projectMode && file.kind === "codex" && file.before !== null) {
       log(`UPDATE ${file.file} [mcp_servers.opencode]${projectEntry === undefined ? " (add entry)" : " (refresh managed settings)"}`);
@@ -689,6 +750,10 @@ async function runSetup(options, dependencies = {}) {
     if (await optionalText(file.file) !== file.before) throw new Error(`Concurrent edit: ${file.file}; refusing to overwrite it.`);
   }
   if (transactional) {
+    if (projectMode) {
+      await checkPrivateProjectDirectory(options.base, true);
+      if (!migration) await checkPrivateProjectDirectory(options.stateDir, true);
+    }
     const verify = projectMode ? () => verifyProjectSetup(options, { commands: checked.commands, baseEnv, log, healthRun: dependencies.healthRun }) : async () => {
       const { runDailyDoctor, formatReport } = await import("./daily-doctor.js");
       // A downloaded/portable package need not itself be a Git checkout. Probe
@@ -697,8 +762,9 @@ async function runSetup(options, dependencies = {}) {
       const doctorRepo = await mkdtemp(path.join(tmpdir(), "bridge-install-git-"));
       let report;
       try {
+        const gitEnv = projectSubprocessEnvironment(env, doctorRepo, options.stateDir);
         const initialized = spawnSync(checked.commands.git.command, [...checked.commands.git.args, "init", "-q", doctorRepo],
-          { env, encoding: "utf8", windowsHide: true, timeout: 30_000 });
+          { env: gitEnv, encoding: "utf8", windowsHide: true, timeout: 30_000 });
         if (initialized.error || initialized.status !== 0) throw new Error(`Setup Git verification failed: ${initialized.stderr || initialized.error?.message || initialized.status}`);
         report = await runDailyDoctor({ configPath: options.configPath, cwd: doctorRepo, stateDir: options.stateDir, claudeConfigPath: options.claudeConfigPath, skipClaudeCode: !useClaude });
         log(formatReport(report));
@@ -707,7 +773,11 @@ async function runSetup(options, dependencies = {}) {
       log(`${smoke.stdout || ""}${smoke.stderr || ""}`.trim());
       if (!report.ok || smoke.error || smoke.status !== 0) throw new Error("Setup verification failed; inspect doctor/health evidence.");
     };
-    if (files.length) await applySetupChanges(files, { stateDir: options.stateDir, log, verify, beforeWrite: dependencies.beforeWrite });
+    const apply = () => applySetupChanges(files, { stateDir: options.stateDir, log, verify, beforeWrite: dependencies.beforeWrite });
+    if (migration) {
+      const { migrateProjectState } = await import("./project-state-migration.js");
+      await migrateProjectState(migration, apply);
+    } else if (files.length) await apply();
     else await verify();
     log(`Setup verified. Status: ${projectMode ? "auth-unchecked" : checked.needsAuth ? "needs-auth" : "ready"}; needs-restart. Manifest: ${manifestPath}. Diagnostics: ${path.join(options.stateDir, "logs")}\n${restartSteps}`);
     if (options.workers?.includes("pi")) log(`Pi worker: safety ${options.piSafety}; ${options.piSafety === "deny" ? "execution disabled until explicitly accepted" : "no OS sandbox; trusted inputs only"}. Pi CLI/auth and an exact model allowlist must be configured separately; see docs/pi-worker.md. Light mode does not support Pi.`);
@@ -796,7 +866,10 @@ if (isMainModule(import.meta.url)) {
   let options = null;
   (async () => {
     options = parseArguments(argv);
-    if (options.help) { process.stdout.write(`Usage: ${USAGE}\n`); return; }
+    if (options.help) {
+      process.stdout.write(`Usage: ${USAGE}\nProject state migration: --project-dir <directory> --migrate-project-state --dry-run (preview) or --yes (apply).\n`);
+      return;
+    }
     if (options.selfTest) { await selfTest(); return; }
     // The preflight lines say which prerequisite failed; keep them for the log line.
     const problems = [];
