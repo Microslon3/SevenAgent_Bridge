@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 pub mod git_patch;
+pub mod validation_command;
+mod validation_git_args;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

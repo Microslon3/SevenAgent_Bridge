@@ -256,3 +256,20 @@ parity and transport checks.
 ~~~powershell
 node --test tests/git-patch-rust.test.js tests/opencode-rust-metrics.test.js
 ~~~
+
+## 16. Admission of validation commands
+
+With the Bridge core configured, validation preparation sends the command
+and operator allowlist to Rust. The core returns the exact argument vector
+or the existing parse or policy refusal. The policy covers interpreter
+options, package-manager subcommands and bounded Git read/check vectors.
+Bridge resolves the admitted executable, verifies its identity and hash,
+and supplies the approved vector to the normal validation runner.
+
+The compatibility implementation serves synchronous self-check planning
+and handles unavailable or invalid native replies. Build the core using
+section 14 to compare the Rust and JavaScript decisions.
+
+~~~powershell
+node --test tests/validation-rust-admission.test.js
+~~~

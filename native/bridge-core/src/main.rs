@@ -18,6 +18,7 @@ fn main() -> ExitCode {
     let result = match operation {
         Some("--opencode-metrics-v1") => write_metrics(),
         Some("--git-patch-v1") => write_git_patch(),
+        Some("--validation-admission-v1") => write_validation_admission(),
         _ => return ExitCode::from(2),
     };
     if result.is_err() {
@@ -58,4 +59,11 @@ fn write_git_patch() -> Result<(), OperationError> {
     let patch = std::str::from_utf8(&input)?;
     let analysis = bridge_core::git_patch::analyze_git_patch(patch).ok_or("stat exceeds limit")?;
     write_json(analysis)
+}
+
+fn write_validation_admission() -> Result<(), OperationError> {
+    let request = serde_json::from_slice(&read_input()?)?;
+    write_json(bridge_core::validation_command::admit_validation_command(
+        request,
+    ))
 }
