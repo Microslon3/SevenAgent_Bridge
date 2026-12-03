@@ -3,13 +3,16 @@
 // D5-R07: unknown containment evidence cannot authorize either quarantine reclaimer.
 // Process inventories are fixture-supplied; the exited root and unrecorded child are real.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 import { createProcessTableRuntime } from "../lib/process-table.js";
 import { createProviderQuarantineRuntime } from "../lib/provider-quarantine.js";
+import { createCommandRuntime } from "../lib/run-command.js";
+import { parseWindowsProcessRows } from "../lib/windows-process-guard.js";
 import { finishSkips } from "./skip-gate.js";
 
 const parent = await realpath(tmpdir());
@@ -266,6 +269,47 @@ test("native reclaimers preserve grace, live PID-only, identity and lookup-failu
     retained(db, "lookup-failure");
   });
 });
+
+const windowsGuard = process.env.BRIDGE_TEST_WINDOWS_PROCESS_GUARD;
+if (process.platform === "win32" && windowsGuard) {
+  test("Windows Rust verdicts drive both SQLite quarantine reclaimers", async () => {
+    const snapshot = execFileSync(windowsGuard, ["--process-table"], { encoding: "utf8", timeout: 10_000, windowsHide: true });
+    const matching = parseWindowsProcessRows(snapshot, true).find(({ pid }) => pid === process.pid)?.createdAt;
+    assert.ok(matching);
+    const stale = (BigInt(matching) + 10n).toString();
+    const now = Date.now();
+    const make = createdAt => evidence({ pids: [process.pid], processes: [{ pid: process.pid, createdAt }] });
+    const records = [
+      ["same-live-process", make(matching)],
+      ["reused-current-pid", make(stale)],
+      ["unknown-filetime", make("unknown-old-timestamp")],
+      ["fresh-record", evidence({ recordedAt: now })],
+      ["incomplete-record", evidence({ complete: false })],
+    ];
+    const { runCommand } = createCommandRuntime({ execFileAsync: promisify(execFile), isGitExecutable: () => false });
+    const calls = [];
+    const r = createProcessTableRuntime({
+      runCommand: (...args) => { calls.push(args[1][0]); return runCommand(...args); },
+      BRIDGE_RUNTIME_DIR: scratch, OPENCODE_EXE: "unused", CONFIG: { containmentReleaseGraceMs: graceMs },
+    });
+    const previous = process.env.CODEX_OPENCODE_WINDOWS_PROCESS_GUARD;
+    process.env.CODEX_OPENCODE_WINDOWS_PROCESS_GUARD = windowsGuard;
+    try {
+      await withReclaimers(r, records, async ({ db, reclaimProvenGoneLockQuarantines, reclaimProvenGoneProviderQuarantines }) => {
+        assert.equal(await reclaimProvenGoneLockQuarantines(db), 1);
+        assert.equal(await reclaimProvenGoneProviderQuarantines({ force: true, deadlineAt: Date.now() + 30_000 }), 1);
+        for (const [id] of records) {
+          if (id === "reused-current-pid") released(db, id);
+          else retained(db, id);
+        }
+      });
+      assert.deepEqual(calls, Array(records.length * 2).fill("--check-containment"));
+    } finally {
+      if (previous === undefined) delete process.env.CODEX_OPENCODE_WINDOWS_PROCESS_GUARD;
+      else process.env.CODEX_OPENCODE_WINDOWS_PROCESS_GUARD = previous;
+    }
+  });
+}
 
 let failed = 0;
 try {

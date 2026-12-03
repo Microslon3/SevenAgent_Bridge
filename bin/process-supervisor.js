@@ -2,18 +2,23 @@
 
 import { spawn } from "node:child_process";
 import { strict as assert } from "node:assert";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { writeSync } from "node:fs";
 import { access, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isFullyQualifiedWindowsExe, parseWindowsProcessRows, readWindowsProcessTable } from "../lib/windows-process-guard.js";
 
 const PROTOCOL_VERSION = 1;
 const MAX_CONTROL_LINE_CHARS = 4 * 1024 * 1024;
+const MAX_WINDOWS_DISPATCH_BYTES = 4 * 1024 * 1024;
 const MAX_TIMER_MS = 2_147_000_000;
 const DEFAULT_KILL_GRACE_MS = 5_000;
 const DEFAULT_TERMINATION_CONFIRM_MS = 5_000;
+const WINDOWS_GUARD_STATUS_GRACE_MS = 1_000;
 const PROCESS_GROUP_POLL_MS = 50;
 // After the payload exits, its stdio normally closes within milliseconds. Open pipes that
 // stay idle this long (and are not held back by a slow reader) belong to a descendant.
@@ -23,6 +28,87 @@ const WINDOWS_FILETIME_EPOCH_OFFSET_MS = 11_644_473_600_000;
 // spawn() returns, so its children may appear marginally earlier on the wall clock.
 const DESCENDANT_CREATION_TOLERANCE_MS = 1_000;
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
+
+async function openWindowsGuardStatus() {
+  const pipe = `\\\\.\\pipe\\sevenagent-guard-${randomBytes(16).toString("hex")}`;
+  const token = randomBytes(16).toString("hex");
+  const server = createServer();
+  const connections = new Set();
+  const launch = Promise.withResolvers();
+  const termination = Promise.withResolvers();
+  let guardSocket = null;
+  let launchReported = false;
+  const close = () => {
+    if (server.listening) server.close();
+    for (const socket of connections) socket.destroy();
+    launch.resolve(null);
+    termination.resolve(null);
+  };
+  const readReport = async (report) => {
+    let timer;
+    try {
+      return await Promise.race([report, new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), WINDOWS_GUARD_STATUS_GRACE_MS);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  server.on("connection", (socket) => {
+    if (guardSocket || connections.size >= 8) { socket.destroy(); return; }
+    connections.add(socket);
+    let input = "";
+    socket.setEncoding("ascii");
+    socket.on("data", (chunk) => {
+      input += chunk;
+      let end;
+      while ((end = input.indexOf("\n")) !== -1) {
+        const [prefix, result, ...extra] = input.slice(0, end).split(" ");
+        input = input.slice(end + 1);
+        if (end > 96 || prefix !== token || extra.length) {
+          socket.destroy();
+          return;
+        }
+        if (!guardSocket && result === "dispatching") {
+          guardSocket = socket;
+          socket.setTimeout(0);
+        } else if ((!guardSocket || guardSocket === socket) && !launchReported && /^(?:started|failed:[a-z0-9_]+)$/i.test(result)) {
+          guardSocket = socket;
+          launchReported = true;
+          socket.setTimeout(0);
+          launch.resolve(result);
+          if (result !== "started") { socket.destroy(); return; }
+        } else if (guardSocket === socket && launchReported && /^job_(?:closed|(?:empty|terminated|termination_failed)(?::(?:timeout|watchdog_expired))?)$/.test(result)) {
+          termination.resolve(result);
+          socket.destroy();
+          return;
+        } else {
+          socket.destroy();
+          return;
+        }
+      }
+      if (input.length > 96) socket.destroy();
+    });
+    socket.setTimeout(1_000, () => socket.destroy());
+    socket.once("close", () => {
+      connections.delete(socket);
+      if (guardSocket === socket) {
+        launch.resolve(null);
+        termination.resolve(null);
+      }
+    });
+    socket.once("error", () => socket.destroy());
+  });
+  server.on("error", close);
+  await once(server.listen(pipe), "listening");
+  return {
+    pipe,
+    token,
+    close,
+    read: () => readReport(launch.promise),
+    readTermination: () => readReport(termination.promise),
+  };
+}
 
 function parseSupervisorIdentity(argv) {
   const identityIndexes = [];
@@ -125,15 +211,13 @@ function windowsFileTimeToMs(fileTime) {
   }
 }
 
-// Parses "<pid> <parentPid> <creationFileTimeUtc>" lines from the Win32_Process snapshot.
-function parseWindowsProcessSnapshot(text) {
+function windowsProcessIdentities(rows) {
   const processes = [];
-  for (const line of String(text || "").split(/\r?\n/)) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(line);
-    if (!match) continue;
-    const createdMs = windowsFileTimeToMs(match[3]);
+  for (const { pid, ppid, createdAt } of rows) {
+    if (!createdAt) continue;
+    const createdMs = windowsFileTimeToMs(createdAt);
     if (createdMs <= 0) continue;
-    processes.push({ pid: Number(match[1]), parentPid: Number(match[2]), creationFileTime: match[3], createdMs });
+    processes.push({ pid, parentPid: ppid, creationFileTime: createdAt, createdMs });
   }
   return processes;
 }
@@ -167,10 +251,11 @@ function windowsDescendantsAfterExit(processes, { rootPid, rootStartedAtMs, exit
   return selected;
 }
 
-function runBoundedCommand(command, args, timeoutMs) {
+function runBoundedCommand(command, args, timeoutMs, input) {
   return new Promise((resolve) => {
     let settled = false;
     let stdout = "";
+    let outputLimitExceeded = false;
     let child = null;
     let timer = null;
     const finish = (result) => {
@@ -180,7 +265,7 @@ function runBoundedCommand(command, args, timeoutMs) {
       resolve({ stdout, ...result });
     };
     try {
-      child = spawn(command, args, { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+      child = spawn(command, args, { shell: false, windowsHide: true, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"] });
     } catch (error) {
       finish({ ok: false, exitCode: null, errorCode: String(error?.code || "spawn_failed") });
       return;
@@ -188,13 +273,22 @@ function runBoundedCommand(command, args, timeoutMs) {
     timer = setTimeout(() => {
       try { child.kill(); } catch { /* The bounded result is authoritative. */ }
       finish({ ok: false, exitCode: null, errorCode: "timeout" });
-    }, Math.max(1_000, timeoutMs));
+    }, timeoutMs);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
-      if (stdout.length < 8 * 1024 * 1024) stdout += chunk;
+      if (stdout.length + chunk.length > 8 * 1024 * 1024) outputLimitExceeded = true;
+      if (!outputLimitExceeded) stdout += chunk;
     });
     child.once("error", (error) => finish({ ok: false, exitCode: null, errorCode: String(error?.code || "spawn_failed") }));
-    child.once("close", (code) => finish({ ok: code === 0, exitCode: Number.isInteger(code) ? code : null, errorCode: code === 0 ? "" : "nonzero_exit" }));
+    child.once("close", (code) => {
+      if (outputLimitExceeded) { finish({ ok: false, exitCode: null, errorCode: "output_limit" }); return; }
+      finish({ ok: code === 0, exitCode: Number.isInteger(code) ? code : null, errorCode: code === 0 ? "" : "nonzero_exit" });
+    });
+    if (child.stdin) {
+      // An early command exit may break stdin. Only a complete reply is accepted.
+      child.stdin.on("error", () => {});
+      child.stdin.end(input);
+    }
   });
 }
 
@@ -203,22 +297,17 @@ function powershellArgs(script) {
 }
 
 async function snapshotWindowsProcesses(timeoutMs) {
-  const script = "Get-CimInstance Win32_Process | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.ToFileTimeUtc() } }";
-  const result = await runBoundedCommand("powershell.exe", powershellArgs(script), timeoutMs);
-  const processes = result.ok ? parseWindowsProcessSnapshot(result.stdout) : [];
-  return { ok: result.ok && processes.length > 0, errorCode: result.errorCode, processes };
+  const result = await readWindowsProcessTable(runBoundedCommand, timeoutMs);
+  const processes = windowsProcessIdentities(result.rows);
+  return { ok: result.ok && processes.length > 0, source: result.source, processes };
 }
 
-// Terminates each target only if the process that now holds its PID has the creation time
-// recorded in the snapshot, so a PID that was freed and reused in between is left alone.
-async function killVerifiedWindowsProcesses(targets, timeoutMs) {
-  const safeTargets = targets.filter((item) => Number.isInteger(item.pid) && item.pid > 4 && /^\d+$/.test(item.creationFileTime));
-  if (!safeTargets.length) return { ok: true, killed: 0, gone: 0, failed: 0 };
+async function runLegacyWindowsTermination(targets, timeoutMs) {
   // A flat "pid:filetime;..." string: PowerShell flattens a one-element array of arrays.
-  const list = safeTargets.map((item) => `${item.pid}:${item.creationFileTime}`).join(";");
+  const list = targets.map((item) => `${item.pid}:${item.creationFileTime}`).join(";");
   const script = [
     `foreach ($pair in '${list}'.Split(';')) {`,
-    "  $parts = $pair.Split(':'); $id = [int]$parts[0]; $ft = [long]$parts[1];",
+    "  $parts = $pair.Split(':'); $id = [uint32]$parts[0]; $ft = [long]$parts[1];",
     "  $p = Get-CimInstance Win32_Process -Filter \"ProcessId=$id\";",
     "  if ($p -and $p.CreationDate -and $p.CreationDate.ToFileTimeUtc() -eq $ft) {",
     "    $r = Invoke-CimMethod -InputObject $p -MethodName Terminate;",
@@ -226,13 +315,34 @@ async function killVerifiedWindowsProcesses(targets, timeoutMs) {
     "  } else { \"gone $id\" }",
     "}",
   ].join(" ");
-  const result = await runBoundedCommand("powershell.exe", powershellArgs(script), timeoutMs);
-  const lines = String(result.stdout || "").split(/\r?\n/);
-  const count = (word) => lines.filter((line) => line.startsWith(`${word} `)).length;
-  const killed = count("killed");
-  const gone = count("gone");
-  const failed = count("failed");
-  return { ok: result.ok && failed === 0 && killed + gone === safeTargets.length, killed, gone, failed };
+  return runBoundedCommand("powershell.exe", powershellArgs(script), timeoutMs);
+}
+
+// Revalidate the identity from the snapshot before requesting termination.
+async function killVerifiedWindowsProcesses(targets, timeoutMs) {
+  if (!targets.length) return { ok: true, source: "", killed: 0, gone: 0, failed: 0 };
+  const guard = process.env.CODEX_OPENCODE_WINDOWS_PROCESS_GUARD || "";
+  const source = isFullyQualifiedWindowsExe(guard) ? "rust" : "powershell";
+  const unconfirmed = { ok: false, source, killed: 0, gone: 0, failed: targets.length };
+  const pending = new Set(targets.map(({ pid }) => pid));
+  if (pending.size !== targets.length || targets.some(({ pid, creationFileTime }) =>
+    !Number.isInteger(pid) || pid <= 4 || pid > 0xffff_ffff || !/^[1-9]\d{0,18}$/.test(creationFileTime))) {
+    return unconfirmed;
+  }
+  // An incomplete native reply may follow partial termination, so do not retry it.
+  const result = source === "rust"
+    ? await runBoundedCommand(guard, ["--terminate-verified"], timeoutMs,
+      targets.map(({ pid, creationFileTime }) => `${pid},${creationFileTime}\n`).join(""))
+    : await runLegacyWindowsTermination(targets, timeoutMs);
+  if (!result.ok || !result.stdout.endsWith("\n")) return unconfirmed;
+
+  const counts = { killed: 0, gone: 0, failed: 0 };
+  for (const line of result.stdout.slice(0, -1).split(/\r?\n/)) {
+    const outcome = /^(killed|gone|failed) ([1-9]\d{0,9})\r?$/.exec(line);
+    if (!outcome || !pending.delete(Number(outcome[2]))) return unconfirmed;
+    counts[outcome[1]]++;
+  }
+  return pending.size === 0 ? { ok: counts.failed === 0, source, ...counts } : unconfirmed;
 }
 
 async function pollUntil(probe, timeoutMs, pollMs = PROCESS_GROUP_POLL_MS) {
@@ -265,6 +375,7 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
   let payloadSignal = null;
   let directChildClosed = false;
   let spawnErrorCode = "";
+  let guardStatus = null;
   let timeoutTimer = null;
   let watchdogTimer = null;
   let watchdogMs = 0;
@@ -323,12 +434,15 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
     terminationBestEffortSucceeded = false,
     containmentGuarantee = process.platform === "win32" ? "direct_child_only" : "posix_process_group",
     taskkill = null,
+    jobObject = "",
+    guardTimer = "",
     descendants = null,
     errorType = "",
   } = {}) => {
     if (completed) return;
     completed = true;
     clearRuntimeTimers();
+    guardStatus?.close();
     const supervisorExitCode = supervisorExitCodeFor(
       reason,
       terminationRequested,
@@ -351,6 +465,8 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
       payloadExited,
       directChildClosed,
       ...(taskkill ? { taskkill } : {}),
+      ...(jobObject ? { jobObject } : {}),
+      ...(guardTimer ? { guardTimer } : {}),
       ...(descendants ? { descendants } : {}),
       ...(errorType ? { errorType } : {}),
       // Why the payload could not start (ENOENT, ENAMETOOLONG, EACCES, ...).
@@ -371,7 +487,12 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
 
   const waitForDirectClose = async (timeoutMs = 1_000) => {
     if (directChildClosed) return true;
-    await Promise.race([directClosePromise, delay(timeoutMs)]);
+    let timer;
+    try {
+      await Promise.race([directClosePromise, new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); })]);
+    } finally {
+      clearTimeout(timer);
+    }
     return directChildClosed;
   };
 
@@ -495,10 +616,13 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
       : [];
     const kill = snapshot.ok
       ? await killVerifiedWindowsProcesses(targets, Math.max(1_000, terminationConfirmMs))
-      : { ok: false, killed: 0, gone: 0, failed: 0 };
+      : { ok: false, source: "", killed: 0, gone: 0, failed: 0 };
     const closed = await waitForDirectClose(terminationConfirmMs);
     const bestEffortSucceeded = Boolean(snapshot.ok && kill.ok && closed);
-    const descendants = { snapshotOk: snapshot.ok, found: targets.length, killed: kill.killed, gone: kill.gone, failed: kill.failed };
+    const descendants = {
+      snapshotOk: snapshot.ok, snapshotSource: snapshot.source, terminationSource: kill.source,
+      found: targets.length, killed: kill.killed, gone: kill.gone, failed: kill.failed,
+    };
     if (!bestEffortSucceeded) {
       emit("termination_unconfirmed", {
         reason,
@@ -519,7 +643,46 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
     });
   };
 
+  const finishWindowsJob = (requestedReason, report) => {
+    const [jobResult, guardTimer] = (report || "").split(":");
+    const reason = guardTimer || requestedReason;
+    const jobObject = jobResult.slice("job_".length) || "unconfirmed";
+    const containmentGuarantee = "windows_job_object";
+    const treeTerminationConfirmed = directChildClosed && jobResult === "job_empty";
+    const bestEffortSucceeded = treeTerminationConfirmed || (directChildClosed && (jobResult === "job_terminated" || jobResult === "job_closed"));
+    if (!treeTerminationConfirmed) {
+      emit("termination_unconfirmed", { reason, payloadPid, directChildClosed, containmentGuarantee, jobObject });
+    }
+    complete({
+      reason,
+      terminationRequested: true,
+      treeTerminationConfirmed,
+      terminationBestEffortSucceeded: bestEffortSucceeded,
+      containmentGuarantee,
+      jobObject,
+      guardTimer,
+      errorType: treeTerminationConfirmed ? "" : "termination_unconfirmed",
+    });
+  };
+
+  const terminateWindowsJob = async (reason) => {
+    if (!payloadExited && !payload.stdin.destroyed) payload.stdin.end("C");
+    // Rust starts its confirmation budget after receiving the command and requesting
+    // termination. Leave time for that exchange and the final status before forcing it.
+    if (!await waitForDirectClose(terminationConfirmMs + WINDOWS_GUARD_STATUS_GRACE_MS) && !payloadExited) {
+      // The guard owns the last kill-on-close handle. Force only our direct child
+      // if it stops responding. The authenticated result is still required below.
+      try { payload.kill(); } catch { /* The exit and status events remain authoritative. */ }
+      await waitForDirectClose(terminationConfirmMs);
+    }
+    finishWindowsJob(reason, await guardStatus.readTermination());
+  };
+
   const terminateWindows = async (reason) => {
+    if (guardStatus) {
+      await terminateWindowsJob(reason);
+      return;
+    }
     if (payloadExited) {
       await terminateWindowsAfterExit(reason);
       return;
@@ -578,6 +741,9 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
       terminationPromise = Promise.resolve();
       return terminationPromise;
     }
+    const containmentGuarantee = process.platform === "win32"
+      ? guardStatus ? "windows_job_object" : "windows_taskkill_best_effort"
+      : "posix_process_group";
     terminationPromise = (process.platform === "win32"
       ? terminateWindows(terminationReason)
       : terminatePosix(terminationReason)
@@ -586,13 +752,13 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
         reason: terminationReason,
         payloadPid,
         directChildClosed,
-        containmentGuarantee: process.platform === "win32" ? "windows_taskkill_best_effort" : "posix_process_group",
+        containmentGuarantee,
       });
       complete({
         reason: terminationReason,
         terminationRequested: true,
         treeTerminationConfirmed: false,
-        containmentGuarantee: process.platform === "win32" ? "windows_taskkill_best_effort" : "posix_process_group",
+        containmentGuarantee,
         errorType: "termination_unconfirmed",
       });
     });
@@ -661,6 +827,33 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
     if (completed || terminationPromise) return;
 
     clearRuntimeTimers();
+    if (guardStatus) {
+      const report = await guardStatus.read();
+      if (completed || terminationPromise) return;
+      if (report?.startsWith("failed:")) {
+        spawnErrorCode = report.slice("failed:".length);
+        launched = false;
+        payloadExitCode = null;
+        if (spawnErrorCode === "durable_launch_authority_expired") {
+          spawnErrorCode = "";
+          launchAttempted = false;
+          complete({ reason: "launch_gate_expired", containmentGuarantee: "no_payload_started", errorType: "durable_launch_authority_expired" });
+          return;
+        }
+        complete({ reason: "spawn_failed", containmentGuarantee: "no_payload_started", errorType: "spawn_failed" });
+        return;
+      }
+      if (report !== "started") {
+        complete({ reason: "windows_guard_status_unavailable", errorType: "termination_unconfirmed" });
+        return;
+      }
+      const jobReport = await guardStatus.readTermination();
+      if (completed || terminationPromise) return;
+      if (jobReport?.includes(":")) {
+        finishWindowsJob("payload_closed", jobReport);
+        return;
+      }
+    }
     if (process.platform === "win32") {
       complete({
         reason: spawnErrorCode ? "spawn_failed" : "payload_closed",
@@ -687,7 +880,7 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
     await requestTermination("descendant_after_exit");
   };
 
-  const launchPayload = (message) => {
+  const launchPayload = async (message) => {
     const timeoutMs = safeInteger(message.timeoutMs, 0);
     watchdogMs = safeInteger(message.watchdogMs ?? message.watchdogTimeoutMs, 0);
     watchdogDeadlineAt = safeInteger(message.watchdogDeadlineAt, 0, { minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
@@ -699,14 +892,46 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
       return;
     }
     launchAttempted = true;
+    let dispatchFrame;
     try {
-      payload = spawn(message.command, message.args, {
+      const guard = process.platform === "win32" ? process.env.CODEX_OPENCODE_WINDOWS_PROCESS_GUARD : "";
+      if (guard) {
+        if (!isFullyQualifiedWindowsExe(guard)) {
+          throw Object.assign(new Error("The Windows process guard must be an absolute .exe path."), {
+            code: "invalid_windows_process_guard",
+          });
+        }
+        guardStatus = await openWindowsGuardStatus();
+        if (completed) { guardStatus.close(); return; }
+        if (launchAuthorityExpired(watchdogDeadlineAt)) {
+          launchAttempted = false;
+          complete({ reason: "launch_gate_expired", errorType: "durable_launch_authority_expired", containmentGuarantee: "no_payload_started" });
+          return;
+        }
+        const request = Buffer.from(JSON.stringify({
+          command: message.command.toWellFormed(),
+          args: message.args.map((argument) => argument.toWellFormed()),
+          searchCurrentDirectory: process.env.NoDefaultCurrentDirectoryInExePath === undefined,
+        }));
+        if (request.length > MAX_WINDOWS_DISPATCH_BYTES) {
+          throw Object.assign(new Error("The Windows dispatch request is too large."), { code: "E2BIG" });
+        }
+        const size = Buffer.alloc(4);
+        size.writeUInt32LE(request.length);
+        dispatchFrame = Buffer.concat([Buffer.from(guardStatus.token), size, request]);
+      }
+      const args = guard ? [
+        guardStatus.pipe, String(watchdogDeadlineAt), "--timers", String(timeoutMs), String(watchdogMs),
+        "--job-confirm-ms", String(terminationConfirmMs),
+        "--dispatch",
+      ] : message.args;
+      payload = spawn(guard || message.command, args, {
         cwd: message.cwd || process.cwd(),
         env: message.env === undefined ? process.env : message.env,
         shell: false,
         windowsHide: true,
         detached: process.platform !== "win32",
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [guard ? "pipe" : "ignore", "pipe", "pipe"],
       });
     } catch (error) {
       spawnErrorCode = String(error?.code || "spawn_failed");
@@ -715,6 +940,11 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
     }
 
     payloadPid = Number(payload.pid || 0);
+    if (guardStatus && payloadPid) {
+      // Frame the launch before any heartbeat or cancellation can reach the owner pipe.
+      payload.stdin.on("error", () => {});
+      payload.stdin.write(dispatchFrame);
+    }
     payloadStartedAtMs = Date.now();
     payloadStartedAt = new Date(payloadStartedAtMs).toISOString();
     launched = payloadPid > 0;
@@ -754,12 +984,12 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
       });
     });
 
-    if (timeoutMs > 0) {
+    if (!guardStatus && timeoutMs > 0) {
       timeoutTimer = setTimeout(() => {
         void requestTermination("timeout");
       }, timeoutMs);
     }
-    if (watchdogMs > 0) {
+    if (!guardStatus && watchdogMs > 0) {
       lastHeartbeatAt = performance.now();
       scheduleWatchdog();
     }
@@ -800,7 +1030,7 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
         await protocolFailure(message.type === "launch" ? "invalid_launch" : "first_message_must_be_launch");
         return;
       }
-      launchPayload(message);
+      await launchPayload(message);
       return;
     }
     if (message.type === "launch") {
@@ -817,6 +1047,15 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
         const requestedDeadlineAt = safeInteger(message.deadlineAt, 0, { minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
         if (!requestedDeadlineAt || requestedDeadlineAt <= Date.now()) {
           await requestTermination("durable_lease_deadline_invalid");
+          return;
+        }
+        if (guardStatus) {
+          if (!payloadExited && payload.stdin.writable) {
+            const frame = Buffer.alloc(9);
+            frame[0] = 0x48; // H, followed by the durable deadline in Unix milliseconds.
+            frame.writeBigUInt64LE(BigInt(requestedDeadlineAt), 1);
+            payload.stdin.write(frame);
+          }
           return;
         }
         lastHeartbeatAt = performance.now();
@@ -918,8 +1157,11 @@ async function fileExists(filePath) {
 
 function createHarness() {
   const supervisorIdentity = "a5".repeat(32);
+  const env = { ...process.env };
+  delete env.CODEX_OPENCODE_WINDOWS_PROCESS_GUARD;
   const child = spawn(process.execPath, [SCRIPT_PATH, "--identity", supervisorIdentity], {
     cwd: path.dirname(SCRIPT_PATH),
+    env,
     shell: false,
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe", "pipe"],
@@ -1015,16 +1257,17 @@ function selfTestDescendantSelection() {
   const startedAt = Date.UTC(2026, 8, 29, 10, 0, 0);
   const exitedAt = startedAt + 60_000;
   const snapshotText = [
-    `200 100 ${fileTime(startedAt + 10)}`, // child of the payload
-    `300 200 ${fileTime(startedAt + 20)}`, // grandchild
-    `400 100 ${fileTime(startedAt - 3_600_000)}`, // old orphan of a previous PID-100 owner
-    `500 100 ${fileTime(exitedAt + 5_000)}`, // child of a process that reused PID 100
-    `100 1 ${fileTime(exitedAt + 1_000)}`, // the process that reused PID 100 itself
-    `600 200 ${fileTime(startedAt)}`, // claims parent 200 but predates it: stale link
-    `700 300 ${fileTime(startedAt + 30)}`, // great-grandchild
+    `200,100,${fileTime(startedAt + 10)}`, // child of the payload
+    `300,200,${fileTime(startedAt + 20)}`, // grandchild
+    `400,100,${fileTime(startedAt - 3_600_000)}`, // old orphan of a previous PID-100 owner
+    `500,100,${fileTime(exitedAt + 5_000)}`, // child of a process that reused PID 100
+    `100,1,${fileTime(exitedAt + 1_000)}`, // the process that reused PID 100 itself
+    `600,200,${fileTime(startedAt)}`, // claims parent 200 but predates it: stale link
+    `700,300,${fileTime(startedAt + 30)}`, // great-grandchild
+    "800,200,", // a PID-only child is not safe to attribute or terminate
     "garbage line",
   ].join("\r\n");
-  const processes = parseWindowsProcessSnapshot(snapshotText);
+  const processes = windowsProcessIdentities(parseWindowsProcessRows(snapshotText));
   assert.equal(processes.length, 7);
   assert.equal(processes[0].createdMs, startedAt + 10);
   const selected = windowsDescendantsAfterExit(processes, { rootPid: 100, rootStartedAtMs: startedAt, exitObservedAtMs: exitedAt })
@@ -1190,15 +1433,17 @@ async function runSelfTest() {
       "const waitForGrandchild = () => { if (fs.existsSync(process.argv[2])) process.exit(0); if (Date.now() >= deadline) process.exit(2); setTimeout(waitForGrandchild, 10); };",
       "waitForGrandchild();",
     ].join(" ");
+    const descendantEnv = { ...process.env, PROCESS_SUPERVISOR_SELF_TEST: "1" };
     descendantHarness = createHarness();
     await waitForEvent(descendantHarness, "ready");
     const descendantLaunchedAt = performance.now();
     descendantHarness.send({
       type: "launch",
+      // The guarded path prevents this orphan; exercise the unguarded fallback here.
       command: process.execPath,
       args: ["-e", orphaningPayload, grandchildMarker, grandchildReadyMarker],
       cwd: tempRoot,
-      env: { ...process.env, PROCESS_SUPERVISOR_SELF_TEST: "1" },
+      env: descendantEnv,
       timeoutMs: 120_000,
       killGraceMs: 100,
       // The bridge's own budget. The Windows descendant snapshot (PowerShell Get-CimInstance)
@@ -1215,7 +1460,10 @@ async function runSelfTest() {
     assert.equal(Object.hasOwn(descendantExit, "taskkill"), false, "An exited payload's PID must never reach taskkill.");
     if (process.platform === "win32") {
       assert.equal(descendantExit.containmentGuarantee, "windows_exit_descendant_snapshot");
+      assert.equal(descendantExit.descendants.snapshotSource, "powershell");
+      assert.equal(descendantExit.descendants.terminationSource, "powershell");
       assert.ok(descendantExit.descendants.found >= 1, JSON.stringify(descendantExit.descendants));
+      assert.ok(descendantExit.descendants.killed >= 1, JSON.stringify(descendantExit.descendants));
       assert.equal(descendantExit.terminationBestEffortSucceeded, true, JSON.stringify(descendantExit));
     } else {
       assert.equal(descendantExit.treeTerminationConfirmed, true);
