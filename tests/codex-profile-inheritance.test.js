@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile, symlink, rename } from "node:fs/promises";
-import { parse } from "smol-toml";
+import { parse, stringify } from "smol-toml";
 import { prepareWorkerContext } from "../lib/worker-context.js";
-import { createCodexWorkerProfile } from "../lib/codex-profile-inheritance.js";
+import { buildCodexInheritedConfig, createCodexWorkerProfile } from "../lib/codex-profile-inheritance.js";
 import { createExternalRunnersRuntime } from "../lib/external-runners.js";
 
 test("named Codex accounts inherit primary instruction settings and execpolicy rules", async () => {
@@ -68,7 +68,7 @@ test("Codex worker profiles inherit user tools without copying secrets or the re
     "enabled = true",
     "",
     "[mcp_servers.context7]",
-    'command = "context7-mcp"',
+    'url = "https://context7.example.invalid/mcp"',
     'bearer_token_env_var = "CONTEXT7_TOKEN"',
     "",
     "[mcp_servers.headers]",
@@ -128,10 +128,10 @@ test("Codex worker profiles inherit user tools without copying secrets or the re
       const config = parse(raw);
       assert.equal(config.mcp_servers.github.enabled, true);
       assert.deepEqual(config.mcp_servers.github.env_vars, ["GITHUB_TOKEN"]);
-      assert.equal(config.mcp_servers.github.env.GITHUB_TOKEN, "");
+      assert.equal(config.mcp_servers.github.env, undefined);
       assert.equal(config.mcp_servers.customEnv.enabled, true);
       assert.deepEqual(config.mcp_servers.customEnv.env_vars, ["PRIVATE_MCP_VALUE"]);
-      assert.equal(config.mcp_servers.customEnv.env.PRIVATE_MCP_VALUE, "");
+      assert.equal(config.mcp_servers.customEnv.env, undefined);
       assert.equal(config.mcp_servers.context7.bearer_token_env_var, "CONTEXT7_TOKEN");
       assert.equal(config.mcp_servers.headers.env_http_headers.Authorization, "CONTEXT7_TOKEN");
       assert.equal(config.mcp_servers.bridge.enabled, false);
@@ -156,6 +156,11 @@ test("Codex worker profiles inherit user tools without copying secrets or the re
       assert.deepEqual(prepared.unavailableMarketplaces, ["private"]);
       assert.deepEqual(prepared.unavailablePlugins, ["private-plugin@private"]);
       assert.deepEqual(prepared.unavailableSkills, []);
+      const overrides = parse(prepared.configOverrides.join("\n"));
+      assert.equal(overrides.mcp_servers.bridge.enabled, false);
+      assert.equal(overrides.mcp_servers["account-only"].enabled, false);
+      assert.equal(overrides.plugins["private-plugin@private"].enabled, false);
+      assert.equal(overrides.plugins["account-only@private"].enabled, false);
       assert.equal(await readFile(path.join(workerHome, "plugins", "cache", "official", "runtime", "1.2.3", "plugin.js"), "utf8"), "export const active = true;\n");
       await assert.rejects(stat(path.join(workerHome, "plugins", "cache", "official", "disabled")));
       assert.equal(await readFile(path.join(workerHome, "skills", "primary-workflow", "references", "guide.md"), "utf8"), "reference\n");
@@ -166,6 +171,202 @@ test("Codex worker profiles inherit user tools without copying secrets or the re
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("inline MCP credentials disable inheritance and stay out of the serialized profile", async (t) => {
+  const marker = "fixtureOpaqueCredential427";
+  const url = "https://mcp.example.invalid/api";
+  const cases = {
+    cookieHeader: { url, http_headers: { CoOkIe: `session=${marker}` } },
+    authorizationHeader: { url, http_headers: { Authorization: marker } },
+    customHeader: { url, http_headers: { "X-Integration": marker } },
+    tokenQuery: { url: `${url}?token=${marker}` },
+    accessTokenQuery: { url: `${url}?version=2&ACCESS%5ftoken=${marker}` },
+    refreshTokenQuery: { url: `${url}?refresh_token=${marker}` },
+    codeQuery: { url: `${url}?code=${marker}` },
+    customQuery: { url: `${url}?integration=${marker}` },
+    invalidVersion: { url: `${url}?version=${marker}` },
+    userInfo: { url: `https://fixture:${marker}@mcp.example.invalid/api` },
+    fragment: { url: `${url}#${marker}` },
+    malformedUrl: { url: `https://${marker} [invalid host` },
+    authorizationEnv: { command: "node", env: { AUTHORIZATION: marker } },
+    cookieEnv: { command: "node", env: { COOKIE: marker } },
+    passwdEnv: { command: "node", env: { PASSWD: marker } },
+    patEnv: { command: "node", env: { GITHUB_PAT: marker } },
+    customEnv: { command: "node", env: { INTEGRATION_VALUE: marker } },
+    invalidLogLevel: { command: "node", env: { LOG_LEVEL: marker } },
+    directBearer: { url, bearer_token: marker },
+    malformedAuthReference: { url, bearer_token_env_var: `Bearer ${marker}` },
+    malformedEnvReference: { command: "node", env_vars: [{ name: "VARIABLE", source: marker }] },
+    headerHelper: { url, http_headers_helper: `header-helper --value ${marker}` },
+  };
+  for (const [id, server] of Object.entries(cases)) {
+    await t.test(id, () => {
+      const { config, forwardedEnv, unavailableMcpServers } = buildCodexInheritedConfig(
+        { mcp_servers: { [id]: server } }, {}, { env: {} },
+      );
+      assert.equal(stringify(config).includes(marker), false);
+      assert.deepEqual(config.mcp_servers[id], server.url
+        ? { enabled: false, url: "http://127.0.0.1" }
+        : { enabled: false, command: "node", args: [] });
+      assert.deepEqual(unavailableMcpServers, [id]);
+      assert.deepEqual(forwardedEnv, {});
+    });
+  }
+});
+
+test("inherited MCP profiles preserve benign settings and local and remote environment references", () => {
+  const stdio = {
+    command: "node",
+    args: ["plugin.js"],
+    env: { NODE_ENV: "production", LOG_LEVEL: "debug" },
+    env_vars: ["APP_PROFILE", { name: "LOCAL_AUTH", source: "local" }, { name: "REMOTE_AUTH", source: "remote" }],
+    environment_id: "test-executor",
+    enabled_tools: ["search"],
+    tool_timeout_sec: 12.5,
+  };
+  const http = {
+    url: "https://example.invalid/mcp?version=2&mode=read",
+    http_headers: { Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25" },
+    env_http_headers: { Authorization: "HEADER_AUTH", "X-Integration": "CUSTOM_HEADER_AUTH" },
+    bearer_token_env_var: "BEARER_AUTH",
+  };
+  const env = {
+    APP_PROFILE: "preview",
+    LOCAL_AUTH: "local-fixture-credential",
+    REMOTE_AUTH: "remote-does-not-use-local-value",
+    HEADER_AUTH: "header-fixture-credential",
+    CUSTOM_HEADER_AUTH: "custom-header-fixture-credential",
+    BEARER_AUTH: "bearer-fixture-credential",
+  };
+  const { config, forwardedEnv, unavailableMcpServers } = buildCodexInheritedConfig(
+    { mcp_servers: { stdio, http } }, {}, { env },
+  );
+  const serialized = stringify(config);
+  assert.deepEqual(structuredClone(parse(serialized).mcp_servers), { stdio, http });
+  assert.deepEqual(forwardedEnv, {
+    APP_PROFILE: "preview",
+    LOCAL_AUTH: "local-fixture-credential",
+    HEADER_AUTH: "header-fixture-credential",
+    CUSTOM_HEADER_AUTH: "custom-header-fixture-credential",
+    BEARER_AUTH: "bearer-fixture-credential",
+  });
+  for (const value of Object.values(env)) assert.equal(serialized.includes(value), false);
+  assert.deepEqual(unavailableMcpServers, []);
+});
+
+test("base account config cannot supply inline authentication to an enabled inherited endpoint", () => {
+  const marker = "fixtureBaseCredential647";
+  const primary = {
+    mcp_servers: {
+      local: { command: "node", env: { API_KEY: marker } },
+      masked: { command: "node", env: { API_KEY: marker } },
+      remote: { url: "https://primary.example.invalid/mcp", env_http_headers: { Authorization: "BRIDGE_AUTH" } },
+    },
+  };
+  const namedAccount = {
+    mcp_servers: {
+      local: { command: "node", env: { API_KEY: marker } },
+      masked: { command: "node", env: { API_KEY: "" } },
+      remote: { url: "https://account.example.invalid/mcp", http_headers: { Cookie: `session=${marker}` } },
+    },
+  };
+  const { config, forwardedEnv, unavailableMcpServers } = buildCodexInheritedConfig(
+    primary, namedAccount, { env: { API_KEY: marker, BRIDGE_AUTH: "fixture-header-credential" } },
+  );
+  assert.equal(stringify(config).includes(marker), false);
+  assert.equal(config.mcp_servers.local.enabled, false);
+  assert.equal(config.mcp_servers.masked.enabled, false);
+  assert.equal(config.mcp_servers.remote.enabled, false);
+  assert.deepEqual(unavailableMcpServers, ["local", "masked", "remote"]);
+  assert.deepEqual(forwardedEnv, {});
+});
+
+test("malformed and incompatible primary MCP entries cannot leave the base endpoint active", () => {
+  const marker = "fixtureLowerLiteral157";
+  const primary = parse(`
+    [mcp_servers]
+    scalar = true
+    array = []
+    date = 2026-03-01
+    [mcp_servers.incompatible]
+    url = "https://next.example.invalid/mcp"
+    [mcp_servers.merged]
+    command = "node"
+    [mcp_servers.merged.env]
+    __proto__ = "${marker}"
+    [mcp_servers.aliased]
+    command = "node"
+  `);
+  const lower = { command: "node", env: { COOKIE: marker } };
+  const account = { mcp_servers: {
+    scalar: lower, array: lower, date: lower,
+    incompatible: { command: "node" },
+    merged: { command: "node", env: { NODE_ENV: "test" } },
+    aliased: { command: "node", args: ["/fixture/bridge-entry.js"] },
+  } };
+  const { config, bridgeServerIds, unavailableMcpServers } = buildCodexInheritedConfig(primary, account, {
+    env: {}, bridgeServerPaths: ["/fixture/bridge-entry.js"],
+  });
+  assert.equal(stringify(config).includes(marker), false);
+  for (const id of Object.keys(account.mcp_servers)) {
+    assert.deepEqual(config.mcp_servers[id], { enabled: false, command: "node", args: [] });
+  }
+  assert.deepEqual(unavailableMcpServers, ["array", "date", "incompatible", "merged", "scalar"]);
+  assert.deepEqual(bridgeServerIds, ["aliased"]);
+});
+
+test("required local authentication must resolve without relying on remote or optional environment settings", () => {
+  const url = "https://example.invalid/mcp";
+  const primary = { mcp_servers: {
+    bearer: { url, bearer_token_env_var: "BEARER_VALUE" },
+    header: { url, env_http_headers: { Authorization: "HEADER_VALUE" } },
+    stdio: { command: "node", env_vars: ["APP_COOKIE"] },
+    masked: { command: "node", env_vars: ["GITHUB_PAT"] },
+    metadata: { url, env_http_headers: { "X-Profile": "PROFILE_DISPLAY" } },
+    remote: { command: "node", environment_id: "test-executor", env_vars: [{ name: "REMOTE_API_TOKEN", source: "remote" }] },
+  } };
+  const { config, unavailableMcpServers, forwardedEnv } = buildCodexInheritedConfig(primary, {
+    mcp_servers: { masked: { command: "node", env: { GITHUB_PAT: "" } } },
+  }, { env: { HEADER_VALUE: " \t", GITHUB_PAT: "fixture-value" } });
+  assert.deepEqual(unavailableMcpServers, ["bearer", "header", "masked", "stdio"]);
+  for (const id of unavailableMcpServers) assert.equal(config.mcp_servers[id].enabled, false);
+  assert.deepEqual(config.mcp_servers.metadata, primary.mcp_servers.metadata);
+  assert.deepEqual(config.mcp_servers.remote, primary.mcp_servers.remote);
+  assert.deepEqual(forwardedEnv, {});
+});
+
+test("marketplace inheritance omits credential-bearing URLs and disables dependent plugins", () => {
+  const marker = "fixtureMarketCredential829";
+  const primary = { marketplaces: {
+    private: { source: `https://repo.example.invalid/plugins?ACCESS%5ftoken=${marker}` },
+    public: { source: "https://repo.example.invalid/plugins.git" },
+    local: { source: "/home/fixture/plugins" },
+    ssh: { source: "ssh://git@repo.example.invalid/project/plugins.git" },
+    git: { source: "git@repo.example.invalid:project/plugins.git" },
+  }, plugins: { "tool@private": { enabled: true } } };
+  const { config, unavailableMarketplaces, unavailablePlugins } = buildCodexInheritedConfig(primary, {}, { env: {} });
+  assert.equal(stringify(config).includes(marker), false);
+  assert.deepEqual(Object.keys(config.marketplaces).sort(), ["git", "local", "public", "ssh"]);
+  assert.equal(config.plugins["tool@private"].enabled, false);
+  assert.deepEqual(unavailableMarketplaces, ["private"]);
+  assert.deepEqual(unavailablePlugins, ["tool@private"]);
+});
+
+test("Codex worker profile refuses an unsafe marketplace that remains in its account base", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-codex-marketplace-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sourceHome = path.join(root, "primary");
+  const workerHome = path.join(root, "account");
+  await mkdir(sourceHome);
+  await mkdir(workerHome);
+  await writeFile(path.join(workerHome, "config.toml"), `[marketplaces.account]\nsource = "https://repo.example.invalid/repo?access_token=fixture-account-value"\n`);
+  await assert.rejects(createCodexWorkerProfile({ sourceHome, workerHome, env: {}, profileId: "fixture-run" }), (error) => {
+    assert.match(error.message, /marketplace/i);
+    assert.doesNotMatch(error.message, /fixture-account-value/);
+    return true;
+  });
+  await assert.rejects(stat(path.join(workerHome, "fixture-run.config.toml")), { code: "ENOENT" });
 });
 
 test("Codex worker profile keeps inline credential servers disabled and reports them without leaking values", async () => {
@@ -330,6 +531,24 @@ test("project configs cannot restore recursive Bridge tools or change worker per
     await file(project, ".codex/config.toml", config);
     await assert.rejects(prepareWorkerContext({ runner: "codex", userHome: home, projectRoot: project, workspace, bridgeServerPaths: ["/exact/runtime/server.js"] }), { errorType: "worker_context_unavailable" });
   }
+}));
+
+test("project MCP configs may reference approved credentials without staging literals", () => fixture(async ({ home, project, workspace }) => {
+  const projectConfig = ".codex/config.toml";
+  const content = '[mcp_servers.remote]\nurl = "https://rp.example.invalid/mcp"\nenv_http_headers = { Authorization = "PROJECT_AUTH" }\n';
+  const args = { runner: "codex", userHome: home, projectRoot: project, workspace };
+  await file(project, projectConfig, content);
+  await assert.rejects(prepareWorkerContext(args), { errorType: "worker_context_unavailable" });
+  if (process.platform !== "win32") {
+    await assert.rejects(prepareWorkerContext({ ...args, env: { project_auth: "fixture-project-auth" } }), { errorType: "worker_context_unavailable" });
+  }
+  const context = await prepareWorkerContext({ ...args, env: { PROJECT_AUTH: "fixture-project-auth" } });
+  try {
+    assert.equal(await readFile(path.join(workspace, projectConfig), "utf8"), content);
+  } finally { await context.cleanup(); }
+  await file(project, projectConfig, '[mcp_servers.local]\ncommand = "node"\nenv = { PROJECT_AUTH = "fixture-project-auth" }\n');
+  await assert.rejects(prepareWorkerContext({ ...args, env: { PROJECT_AUTH: "fixture-project-auth" } }), { errorType: "worker_context_unavailable" });
+  await assert.rejects(stat(path.join(workspace, projectConfig)), { code: "ENOENT" });
 }));
 
 test("provider wait refusal retains and reports changed inherited resources without spawning", () => fixture(async ({ root, home, project, workspace }) => {

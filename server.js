@@ -8,7 +8,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { strict as assert } from "node:assert";
 import { DatabaseSync } from "node:sqlite";
-import { chmod, copyFile, link, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, lstat, mkdir, mkdtemp, open, opendir, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
 import { closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { freemem, homedir, tmpdir, totalmem, userInfo } from "node:os";
 import { promisify } from "node:util";
@@ -20,6 +20,7 @@ import { runBuilderModelFallback, sumOpenCodeUsage } from "./bin/builder-model-f
 import { resolvePluginManifestEntryPath } from "./bin/plugin-manifest-paths.js";
 import { libDigest, libPinError } from "./bin/lib-digest.js";
 import { LIKELY_SECRET_PATTERNS, redactLikelySecrets, redactSensitiveText, patchLikelySecretLines, sanitizePersistedValue, sanitizeLogValue, failureSummary } from "./lib/redaction.js";
+import { gitIndexHasGitlinks, gitOutputPath, readGitControlFile } from "./lib/git-control.js";
 import { binaryTextFilesInPatch, patchFileEntries, diffStatFromPatch } from "./lib/git-patch.js";
 import { createBridgeConfig } from "./lib/config.js";
 import { createAttestationCacheRuntime, attestationInputFingerprint, resolveAttestationExecutable } from "./lib/attestation-cache.js";
@@ -1288,6 +1289,7 @@ const TRUSTED_GIT_ENFORCED_CONFIG = [
   ["core.hooksPath", DISABLED_GIT_HOOKS_PATH],
   ["core.fsmonitor", "false"],
   ["core.untrackedCache", "false"],
+  ["submodule.recurse", "false"],
   ["credential.helper", ""],
   ["diff.external", ""],
   // Bridge-owned Git ignores global config, so opt into long paths explicitly:
@@ -1308,6 +1310,8 @@ function buildTrustedGitEnv(extra = null) {
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.GIT_CONFIG_GLOBAL = bridgeGitGlobalConfigPath();
   env.GIT_TERMINAL_PROMPT = "0";
+  env.GIT_NO_LAZY_FETCH = "1";
+  env.GIT_ALLOW_PROTOCOL = ""; // Bridge-owned Git never requires a repository transport.
   env.GCM_INTERACTIVE = "Never";
   // Paths the bridge passes to git are file names (app/[slug]/page.tsx), never patterns; as
   // glob pathspecs `git add -N -- app/[slug]/page.tsx` would also match app/s/page.tsx.
@@ -1325,22 +1329,18 @@ function buildTrustedGitEnv(extra = null) {
   return env;
 }
 
+function gitSubcommandIndex(args) {
+  const pairedOptions = new Set(["-c", "-C", "--config-env", "--exec-path", "--git-dir", "--namespace", "--super-prefix", "--work-tree"]);
+  let index = 0;
+  while (index < args.length && args[index].startsWith("-")) {
+    index += pairedOptions.has(args[index]) ? 2 : 1;
+  }
+  return index;
+}
+
 function trustedGitArgs(args = []) {
   const trusted = [...args];
-  let subcommandIndex = 0;
-  const pairedGlobalOptions = new Set(["-c", "-C", "--config-env", "--exec-path", "--git-dir", "--namespace", "--super-prefix", "--work-tree"]);
-  while (subcommandIndex < trusted.length) {
-    const argument = trusted[subcommandIndex];
-    if (pairedGlobalOptions.has(argument)) {
-      subcommandIndex += 2;
-      continue;
-    }
-    if (argument.startsWith("-")) {
-      subcommandIndex += 1;
-      continue;
-    }
-    break;
-  }
+  const subcommandIndex = gitSubcommandIndex(args);
   if (subcommandIndex >= trusted.length) return trusted;
   const enforcedConfig = [
     ...TRUSTED_GIT_ENFORCED_CONFIG.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
@@ -1355,36 +1355,19 @@ function trustedGitArgs(args = []) {
   return trusted;
 }
 
-// The directory that holds the repository's shared control files (config, hooks, info/,
-// objects/): `.git` itself, or the common dir a linked worktree's `.git` pointer file leads
-// to. Found by walking up from `startDir` as Git does, without spawning a process. "" when
-// no repository is found.
-async function resolveGitCommonDirectory(startDir) {
-  let directory = path.resolve(startDir || process.cwd());
-  for (;;) {
-    const dotGit = path.join(directory, ".git");
-    let details = null;
-    try {
-      details = await stat(dotGit);
-    } catch (error) {
-      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
-    }
-    if (details?.isDirectory()) return dotGit;
-    if (details?.isFile()) {
-      const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile(dotGit, "utf8"));
-      if (!pointer) return "";
-      const gitDir = path.resolve(directory, pointer[1]);
-      try {
-        return path.resolve(gitDir, (await readFile(path.join(gitDir, "commondir"), "utf8")).trim());
-      } catch (error) {
-        if (error?.code !== "ENOENT") throw error;
-        return gitDir;
-      }
-    }
-    const parent = path.dirname(directory);
-    if (parent === directory) return "";
-    directory = parent;
-  }
+// Delegate repository discovery to Git. In particular, .git can be a pointer to a
+// separate admin directory and commondir can itself be relative to that directory.
+async function gitControlDirectories(cwd, env, prefix = []) {
+  const query = async args => {
+    const result = await runCommand("git", [...prefix, "rev-parse", ...args], cwd, 15_000, env);
+    const directory = gitOutputPath(result.stdout);
+    if (result.exitCode !== 0 || !path.isAbsolute(directory)) throw new Error("Could not locate Git administrative directory.");
+    return directory;
+  };
+  const [gitDir, commonDir] = await Promise.all([
+    query(["--absolute-git-dir"]), query(["--path-format=absolute", "--git-common-dir"]),
+  ]);
+  return { gitDir, commonDir };
 }
 
 // Files under the common .git/ directory that Git honours but that no patch ever shows:
@@ -1397,14 +1380,12 @@ const GIT_CONTROL_FILES_WITH_EFFECT = [
   ["objects/info/alternates", ["objects", "info", "alternates"]],
 ];
 
-async function inspectGitControlFilesWithEffect(cwd) {
+async function inspectGitControlFilesWithEffect(commonDir) {
   const effective = [];
-  const commonDir = await resolveGitCommonDirectory(cwd);
-  if (!commonDir) return effective;
   for (const [label, segments] of GIT_CONTROL_FILES_WITH_EFFECT) {
     let text = "";
     try {
-      text = await readFile(path.join(commonDir, ...segments), "utf8");
+      text = (await readGitControlFile(path.join(commonDir, ...segments))).toString("utf8");
     } catch (error) {
       if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
     }
@@ -1466,37 +1447,59 @@ async function inspectRepositoryOperationState(cwd) {
   };
 }
 
-async function inspectRepositoryGitControlSurface(cwd) {
-  const listed = await runCommand("git", ["config", "--local", "--name-only", "--list"], cwd, 1000 * 15);
-  if (listed.exitCode !== 0) {
-    return {
-      ok: false,
-      errorType: "git_repository_config_unreadable",
-      error: listed.stderr || listed.stdout || "Could not inspect repository-local Git configuration.",
-      unsafeKeys: [],
-    };
-  }
-  // Every key that names a program Git may run (pager, editor, proxy, askpass, gpg, fsmonitor
-  // hook, external diff, upload/receive-pack) or that makes Git run one (log.showSignature).
-  const unsafePattern = /^(?:filter\..*|diff\..*\.(?:command|textconv)|diff\.external|merge\..*\.driver|core\.(?:attributesfile|sshcommand|pager|editor|gitproxy|askpass)|credential\..*|http\..*\.extraheader|url\..*\.insteadof|include(?:if)?\..*|gpg\..*|log\.showsignature|pager\..*|sequence\.editor|uploadpack\..*|remote\..*\.(?:uploadpack|receivepack))$/i;
-  const listedKeys = String(listed.stdout || "").split(/\r?\n/).map((key) => key.trim()).filter(Boolean);
-  const unsafeKeys = new Set(listedKeys.filter((key) => unsafePattern.test(key)));
-  // core.fsmonitor=true/false selects Git's builtin daemon or none; any other value is a hook
-  // program path that every status/diff would execute.
-  if (listedKeys.some((key) => key.toLowerCase() === "core.fsmonitor")) {
-    const monitor = await runCommand("git", ["config", "--local", "--get-all", "core.fsmonitor"], cwd, 1000 * 15);
-    const values = String(monitor.stdout || "").split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
-    if (monitor.exitCode !== 0 || values.some((value) => !/^(?:true|false|yes|no|on|off|1|0)$/i.test(value))) {
-      unsafeKeys.add("core.fsmonitor");
-    }
-  }
+// Coalesce simultaneous snapshot reads. Once the check settles, the next Git
+// operation re-reads both scopes so edits made by a worker cannot reuse admission.
+const pendingGitControlChecks = new Map();
+
+function inspectRepositoryGitControlSurface(cwd, env = null, prefix = []) {
+  const key = JSON.stringify([path.resolve(cwd || process.cwd()), env?.GIT_DIR, env?.GIT_WORK_TREE, env?.GIT_CEILING_DIRECTORIES, env?.GIT_INDEX_FILE, prefix]);
+  return runSingleFlight(pendingGitControlChecks, key, () => inspectGitControls(cwd, env, prefix));
+}
+
+async function inspectGitControls(cwd, env, prefix) {
+  const unsafeKeys = new Set();
   try {
-    for (const label of await inspectGitControlFilesWithEffect(cwd)) unsafeKeys.add(label);
-  } catch (error) {
+    const [listed, directories] = await Promise.all([
+      runCommand("git", [...prefix, "config", "--no-includes", "--null", "--show-scope", "--name-only", "--list"], cwd, 15_000, env),
+      gitControlDirectories(cwd, env, prefix),
+    ]);
+    // Keep only repository-controlled scopes. The bridge deliberately supplies its
+    // own command-scoped settings such as core.fsmonitor and credential.helper.
+    function repositoryRecords(result) {
+      if (result.exitCode !== 0) throw new Error("Git config lookup failed.");
+      const fields = result.stdout.split("\0");
+      if (fields.pop() !== "" || fields.length % 2 !== 0) throw new Error("Invalid Git config records.");
+      const records = [];
+      for (let index = 0; index < fields.length; index += 2) {
+        if (fields[index] === "local" || fields[index] === "worktree") records.push(fields[index + 1]);
+      }
+      return records;
+    }
+    const keys = repositoryRecords(listed);
+    const unsafePattern = /^(?:filter\..*|diff\..*\.(?:command|textconv)|diff\.external|merge\..*\.driver|core\.(?:attributesfile|sshcommand|pager|editor|gitproxy|askpass)|credential\..*|http(?:\..*)?\.extraheader|url\..*\.insteadof|include(?:if)?\..*|gpg\..*|log\.showsignature|extensions\.partialclone|pager\..*|sequence\.editor|uploadpack\..*|remote\..*\.(?:uploadpack|receivepack|promisor|partialclonefilter))$/is;
+    for (const key of keys.filter(key => unsafePattern.test(key))) {
+      // Scope URLs and include conditions can themselves contain private data.
+      const label = key.replace(/^(url|http|credential|includeif)\..+\.([^.]+)$/is, "$1.<scope>.$2");
+      unsafeKeys.add(redactSensitiveText(label).replace(/[\x00-\x1f\x7f]/g, "?"));
+    }
+    if (keys.some(key => key.toLowerCase() === "core.fsmonitor")) {
+      const result = await runCommand("git", [...prefix, "config", "--no-includes", "--null", "--show-scope", "--get-all", "core.fsmonitor"], cwd, 15_000, env);
+      if (repositoryRecords(result).some(value => value && !/^(?:true|false|yes|no|on|off|1|0)$/i.test(value))) unsafeKeys.add("core.fsmonitor");
+    }
+    for (const label of await inspectGitControlFilesWithEffect(directories.commonDir)) unsafeKeys.add(label);
+    // Inspect the entire index from its admin directory even for calls from a
+    // subdirectory. A gitlink is a separate repository whose controls are unknown.
+    if (!unsafeKeys.size) {
+      const indexEnv = buildTrustedGitEnv(env);
+      indexEnv.GIT_DIR = directories.gitDir;
+      if (indexEnv.GIT_INDEX_FILE) indexEnv.GIT_INDEX_FILE = path.resolve(cwd || process.cwd(), indexEnv.GIT_INDEX_FILE);
+      if (await gitIndexHasGitlinks(directories.gitDir, indexEnv)) unsafeKeys.add("gitlink");
+    }
+  } catch {
     return {
       ok: false,
       errorType: "git_repository_config_unreadable",
-      error: `Could not inspect the repository's .git/info/attributes and .git/objects/info/alternates: ${error?.message || String(error)}`,
+      error: "Could not inspect the repository's Git configuration and control files.",
       unsafeKeys: [],
     };
   }
@@ -1505,7 +1508,7 @@ async function inspectRepositoryGitControlSurface(cwd) {
     ? {
         ok: false,
         errorType: "git_repository_config_unsafe",
-        error: `Repository-local Git configuration contains executable, credential-bearing or content-altering controls: ${sortedUnsafeKeys.join(", ")}.`,
+        error: `Repository contains unsupported Git controls or submodules: ${sortedUnsafeKeys.join(", ")}.`,
         unsafeKeys: sortedUnsafeKeys,
       }
     : { ok: true, errorType: null, error: "", unsafeKeys: [] };
@@ -1514,52 +1517,59 @@ async function inspectRepositoryGitControlSurface(cwd) {
 // Git never reports edits under .git/ as changes, so a writer that rewrote .git/config
 // (core.hooksPath, an alias, a filter driver) or dropped a hook would pass every
 // changed-file check. This fingerprint covers the control files a job could use to run
-// code later or change what Git shows: the repository config (and a linked worktree's
-// config.worktree), every hook, info/attributes, objects/info/alternates, and a linked
+// code later or change what Git shows: the repository config and each checkout's
+// config.worktree, every hook, info/attributes, objects/info/alternates, and a linked
 // worktree's `.git` pointer file. Compare it before and after a write job.
-async function gitControlSurfaceFingerprint(cwd) {
-  const root = path.resolve(cwd || process.cwd());
+async function gitControlSurfaceFingerprint(cwd, knownCheckoutRoot = "") {
   const entries = {};
-  const record = async (label, filePath) => {
+  let remainingBytes = 32 * 1024 * 1024;
+  const readBytes = async filePath => {
+    const bytes = await readGitControlFile(filePath, remainingBytes);
+    remainingBytes -= bytes.length;
+    return bytes;
+  };
+  const record = async (label, filePath, { followFileLink = false } = {}) => {
     try {
       const details = await lstat(filePath);
       if (details.isSymbolicLink()) {
         entries[label] = `symlink:${await readlink(filePath)}`;
+        if (followFileLink) {
+          entries[label] += `:${createHash("sha256").update(await readBytes(filePath)).digest("hex")}`;
+        }
       } else if (details.isFile()) {
-        entries[label] = `file:${details.mode & 0o777}:${createHash("sha256").update(await readFile(filePath)).digest("hex")}`;
+        entries[label] = `file:${details.mode & 0o777}:${createHash("sha256").update(await readBytes(filePath)).digest("hex")}`;
+      } else if (details.isDirectory()) {
+        entries[label] = "other:directory";
       } else {
-        entries[label] = `other:${details.isDirectory() ? "directory" : "special"}`;
+        throw new Error("Git control files must be regular files.");
       }
     } catch (error) {
       if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
-      entries[label] = "missing";
+      entries[label] = entries[label] ? `${entries[label]}:missing` : "missing";
     }
   };
   try {
-    const dotGit = path.join(root, ".git");
-    await record(".git", dotGit);
-    let gitDir = dotGit;
-    let commonDir = dotGit;
-    if (entries[".git"].startsWith("file:")) {
-      const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile(dotGit, "utf8"));
-      if (!pointer) return { ok: false, sha256: "", entries, error: "The .git file does not name a gitdir." };
-      gitDir = path.resolve(root, pointer[1]);
-      commonDir = gitDir;
-      try {
-        commonDir = path.resolve(gitDir, (await readFile(path.join(gitDir, "commondir"), "utf8")).trim());
-      } catch (error) {
-        if (error?.code !== "ENOENT") throw error;
-      }
-      await record("gitdir/config.worktree", path.join(gitDir, "config.worktree"));
-    }
-    await record("common/config", path.join(commonDir, "config"));
+    const [{ gitDir, commonDir }, top] = await Promise.all([
+      gitControlDirectories(cwd),
+      knownCheckoutRoot ? { ok: true, root: knownCheckoutRoot } : resolveProjectGitRoot(cwd),
+    ]);
+    if (!top.ok) throw new Error("Could not locate the Git checkout.");
+    const root = top.root;
+    await record(".git", path.join(root, ".git"));
+    await record("gitdir/commondir", path.join(gitDir, "commondir"), { followFileLink: true });
+    await record("gitdir/config.worktree", path.join(gitDir, "config.worktree"), { followFileLink: true });
+    await record("common/config", path.join(commonDir, "config"), { followFileLink: true });
     // Git reads both from the common dir: info/attributes can select filter/diff/merge drivers
     // and rewrite what a diff shows; objects/info/alternates adds another object directory.
-    await record("common/info/attributes", path.join(commonDir, "info", "attributes"));
-    await record("common/objects/info/alternates", path.join(commonDir, "objects", "info", "alternates"));
-    let hookNames = [];
+    await record("common/info/attributes", path.join(commonDir, "info", "attributes"), { followFileLink: true });
+    await record("common/objects/info/alternates", path.join(commonDir, "objects", "info", "alternates"), { followFileLink: true });
+    const hookNames = [];
     try {
-      hookNames = (await readdir(path.join(commonDir, "hooks"))).sort();
+      for await (const entry of await opendir(path.join(commonDir, "hooks"))) {
+        if (hookNames.length >= 1024) throw new Error("Git hooks directory exceeds the fingerprint entry limit.");
+        hookNames.push(entry.name);
+      }
+      hookNames.sort();
     } catch (error) {
       if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
     }
@@ -1579,13 +1589,13 @@ function gitControlSurfaceChanges(before, after) {
 }
 
 // Marks a write job failed when its .git/ control files (config, hooks, info/attributes,
-// objects/info/alternates, a worktree's .git pointer) changed while it ran. A fingerprint
-// that could not be taken before proves nothing either way (logged, not failed); one that
-// fails only afterwards fails closed.
+// objects/info/alternates, a worktree's .git pointer) changed while it ran. A required
+// fingerprint must be available both before launch and after each checked phase.
 function applyGitControlSurfaceCheck(result, before, after, phase = "agent execution") {
   if (!before) return;
   if (!before.ok) {
-    logEvent("warn", "git.control_surface_fingerprint_unavailable", { phase, error: before.error || "" });
+    result.errorType ||= "git_control_fingerprint_unavailable";
+    result.stderr = [result.stderr, `Could not verify Git control files during ${phase} without a baseline fingerprint.`].filter(Boolean).join("\n");
     return;
   }
   const changed = after?.ok ? gitControlSurfaceChanges(before, after) : ["(fingerprint unavailable afterwards)"];
@@ -1758,7 +1768,22 @@ function crashAndExit(kind, error, origin) {
   process.exit(processCrashExitCode);
 }
 
+// Only bootstrap/metadata commands used to locate and inspect the repository
+// bypass admission. All other bridge reads and writes cross this boundary,
+// including post-worker diffs, integration status, and direct reader snapshots.
+function gitCommandAdmission(args, cwd, env) {
+  const index = gitSubcommandIndex(args);
+  if (index >= args.length || ["init", "config"].includes(args[index])) return null;
+  if (args[index] === "rev-parse") {
+    const options = args.slice(index + 1);
+    if (options.length === 1 && ["--absolute-git-dir", "--show-toplevel"].includes(options[0])) return null;
+    if (options.length === 2 && options[0] === "--path-format=absolute" && options[1] === "--git-common-dir") return null;
+  }
+  return inspectRepositoryGitControlSurface(cwd, env, args.slice(0, index));
+}
+
 const { runCommand, runSpawnCommand } = createCommandRuntime({
+  gitCommandAdmission,
   execFileAsync,
   isGitExecutable,
   trustedGitArgs,
@@ -2837,6 +2862,8 @@ async function verifyJobWorkspaceReadiness(job, lockPlan, worktreeMode = CONFIG.
       suggestedFix: "Run the job inside a Git repository, or use dryRun for routing-only validation.",
     };
   }
+  const controls = await inspectRepositoryGitControlSurface(gitState.root);
+  if (!controls.ok) return { ...controls, root: gitState.root };
   const head = await runCommand("git", ["rev-parse", "--verify", "HEAD^{commit}"], gitState.root, 1000 * 15, buildValidationEnv());
   if (head.exitCode !== 0 || !head.stdout.trim()) {
     return {

@@ -1,4 +1,35 @@
-#Agent MCP Bridge
+# SevenAgent Bridge
+
+Personal fork of [Agent MCP Bridge](https://github.com/jadAkeel/Agent_MCP-Bridge),
+based on upstream commit `ee8863c625f22dd15fcdb3de049c0edc4300d089`.
+The upstream ISC license and vendored MIT notices are preserved.
+
+This fork adds earlier Git configuration checks, stricter credential handling for
+inherited Codex worker profiles, an explicit project-scoped installer, and a patched
+Windows process dependency. See [security changes and limits](docs/FORK_SECURITY.md)
+and the [Russian setup guide](docs/PERSONAL_SETUP_RU.md).
+
+For installation in one selected project, first install the locked dependencies in
+this Bridge checkout, then use the project setup command. Substitute an existing
+absolute project path:
+
+```powershell
+npm ci --ignore-scripts --no-audit --no-fund
+node bin/setup.js --project-dir "D:\Projects\MyProject" --skills --dry-run
+node bin/setup.js --project-dir "D:\Projects\MyProject" --skills --yes
+```
+
+The project mode selects Codex with the pure OpenCode runtime, defaults to one
+provider job, and disables automatic integration, Builder fallback, external
+plugins, and external runners. Credentials and an exact provider/model must be
+configured separately. A local MCP process does not make the provider inference
+local or turn Git worktrees into an OS sandbox.
+
+The general installation instructions below retain the upstream multi-client
+workflow. Use the project command above when you want registration only in one
+trusted project.
+
+## Agent MCP Bridge
 
 An MCP server that lets Codex and Claude Code hand bounded tasks to OpenCode agents, such as a reviewer, a builder, or a debugger, while the client stays the planner, reviewer, and only integrator. Both clients can use the same bridge on the same repository at the same time: locks and the provider limit are shared.
 
@@ -39,8 +70,8 @@ and at least one supported client, obtain a source checkout and run the installe
 These commands work in PowerShell (Windows 11) or a terminal (Linux/macOS):
 
 ```powershell
-git clone https://github.com/jadAkeel/Agent_MCP-Bridge.git
-cd Agent_MCP-Bridge
+git clone https://github.com/Microslon3/SevenAgent_Bridge.git
+cd SevenAgent_Bridge
 node bin/install.js --yes
 ```
 
@@ -109,7 +140,7 @@ runtime, registers the installed client (Codex, Claude Code, or both) with the r
 the doctor and health smoke. Re-running a completed setup changes nothing. Use
 `npm run setup -- --yes` for non-interactive approval, `--dry-run` for a write-free preview, or
 `--client codex|claude|both` to choose the clients instead of detecting them (`--skip-claude-code` still means Codex only).
-The bridge's canonical MCP entry always lives in `~/.codex/config.toml`, even on a machine without Codex: the doctor, the smoke and `release:activate` read it, and the Claude Code entry is built from it. Defaults and the optional Gemini profile are in
+In the general installation mode, the canonical MCP entry lives in `~/.codex/config.toml`, even on a machine without Codex: the doctor, the smoke and `release:activate` read it, and the Claude Code entry is built from it. Project setup instead uses `<project>/.codex/config.toml`; pass that path explicitly to diagnostic commands with `--config`. Defaults and the optional Gemini profile are in
 [docs/REFERENCE.md](docs/REFERENCE.md#one-command-setup). The manual explanation of steps 3–8
 remains in [docs/ONBOARDING.md](docs/ONBOARDING.md). Run `npm test` to verify the clone separately.
 The `agent-mcp-bridge` bin entry is ready for a future `npx` release; this package is still private and unpublished.
@@ -154,10 +185,10 @@ Run these from `<bridge-dir>`.
 | Command | Purpose |
 | --- | --- |
 | `npm run doctor -- --cwd <project>` | Fast health check, no model call |
-| `npm run smoke:live:health` | Start the bridge like the client does, without a model call |
+| `npm run smoke:live:health -- --isolated-state` | Check Bridge startup with disposable state, without resuming existing jobs |
 | `npm run smoke:live` | The same, plus one tiny real job |
 | `npm run smoke:live -- --read-file --model provider/model@variant --config <absolute-config.toml>` | One explicitly selected read-only job must read a fresh file fact; requires installed server/lib/release pins and preserves the fixture |
-| `npm run smoke:live:health -- --require-pins --config <absolute-config.toml>` | Health check with candidate pin validation, no model call |
+| `npm run smoke:live:health -- --isolated-state --require-pins --config <absolute-config.toml>` | Health check with candidate pins and disposable state, no model call |
 | `npm run gc` / `npm run gc:apply` | List or remove leftover worktrees and dead databases |
 | `npm run tui` | Terminal dashboard for pipelines and jobs |
 | `npm run incidents` | Summarize recurring warnings and errors from the operations log |
@@ -206,8 +237,8 @@ A bridge lives only as long as its MCP client, so a batch of hundreds of queued 
 
 ## Status
 
-- Production-tested: the owner's daily use from Codex and Claude Code on Windows 11, and the release gate `npm run test:release`.
-- Not tested: macOS and Linux, and a fresh-machine setup by a second developer. ONBOARDING was checked in a scratch setup on the owner's machine.
+- Fork verification and remaining acceptance checks are recorded in [FORK_SECURITY](docs/FORK_SECURITY.md).
+- The fork's new regressions use isolated local fixtures. Upstream production-use claims do not establish native Windows or real-provider acceptance of these changes.
 - A release builds from a fresh clone at any path (log.md B-037, covered by `tests/review-b037-portable-release.js`); a new install starts on the checkout, pinned by hash, and moves to a release as ONBOARDING step 15 describes.
 
 ## Documentation

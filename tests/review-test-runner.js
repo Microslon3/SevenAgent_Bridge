@@ -36,7 +36,7 @@ const eventsOf = async file => (await readFile(file, "utf8")).trim().split(/\r?\
 test("canonical command inventory preserves every original argv and the grouped node --test command", async () => {
   const packageJson = JSON.parse(await readFile(path.join(ROOT, "package.json"), "utf8"));
   assert.equal(packageJson.scripts.test, "npm run test:packaging && npm run test:smoke && npm run test:command-boundary && npm run test:pi && node bin/test-runner.js");
-  assert.equal(packageJson.scripts["test:packaging"], "node bin/skill-package.js --check && node --test tests/skill-package.test.js tests/orchestration-diagnostics.test.js tests/install-choices.test.js tests/agensi-package.test.js tests/opencode-v2.test.js tests/v2-runtime-profile.test.js tests/v2-plugin-profile.test.js tests/setup-v2-gemini.test.js tests/fresh-healthcheck-v2-plugin.test.js tests/merge-blockers.test.js");
+  assert.equal(packageJson.scripts["test:packaging"], "node bin/skill-package.js --check && node --test tests/skill-package.test.js tests/orchestration-diagnostics.test.js tests/install-choices.test.js tests/agensi-package.test.js tests/opencode-v2.test.js tests/v2-runtime-profile.test.js tests/v2-plugin-profile.test.js tests/setup-v2-gemini.test.js tests/fresh-healthcheck-v2-plugin.test.js tests/merge-blockers.test.js tests/project-setup.test.js");
   assert.equal(packageJson.scripts["test:smoke"], "node --test tests/live-smoke.test.js");
   assert.equal(packageJson.scripts["test:command-boundary"], "node --test tests/command-boundary.test.js");
   assert.equal(packageJson.scripts["test:agensi"], "node --test tests/agensi-package.test.js");
@@ -45,7 +45,12 @@ test("canonical command inventory preserves every original argv and the grouped 
   assert.equal(packageJson.scripts["test:platform"], "node --test tests/platform-portability.test.js");
   const allCommands = parseCommandChain(packageJson.scripts["test:commands"]);
   validateGateManifest(allCommands);
-  assert.equal(allCommands.length, 190);
+  assert.equal(allCommands.length, 191);
+  const gitControlCommands = allCommands.filter(command => command.argv.includes("tests/git-control-hardening.test.js"));
+  assert.equal(gitControlCommands.length, 1);
+  assert.deepEqual(gitControlCommands[0].argv, ["--test", "tests/git-control-hardening.test.js"]);
+  assert.equal(gitControlCommands[0].index, allCommands.length - 2);
+  assert.equal(gitControlCommands[0].lane, "parallel");
   const flexFallbackCommand = allCommands.find(command => command.argv.includes("tests/review-flex-fallback.js"));
   assert.equal(flexFallbackCommand?.lane, "exclusive");
   const propertyCommand = allCommands.filter(command => command.argv.includes("tests/property-provider-wait.js"));
@@ -60,10 +65,11 @@ test("canonical command inventory preserves every original argv and the grouped 
   assert.equal(packageJson.scripts["test:mutation:locks"], "stryker run stryker.locks.config.json");
   assert.equal(packageJson.scripts["test:mutation:leases"], "stryker run stryker.leases.config.json");
   assert.deepEqual(packageJson.devDependencies, { "@stryker-mutator/core": "9.6.1", "fast-check": "4.10.2" });
-  assert.deepEqual(packageJson.overrides, { "typed-rest-client": { qs: "6.17.1" } });
-  assert.equal(propertyCommand[0].index, allCommands.length - 2);
+  assert.deepEqual(packageJson.overrides, { "typed-rest-client": { qs: "6.17.1" }, "cross-spawn": "7.1.1" });
+  assert.equal(propertyCommand[0].index, allCommands.length - 3);
   assert.equal(propertyCommand[0].lane, "parallel");
-  const commands = allCommands.filter(command => !command.argv.includes("tests/property-provider-wait.js"));
+  const commands = allCommands.filter(command => !command.argv.includes("tests/property-provider-wait.js")
+    && !command.argv.includes("tests/git-control-hardening.test.js"));
   assert.equal(commands.length, 189);
   const profileInheritanceCommands = [
     "lib/codex-profile-inheritance.js", "lib/opencode-profiles.js", "lib/agy-profiles.js",
@@ -104,7 +110,7 @@ test("canonical command inventory preserves every original argv and the grouped 
     assert.equal(commands.find(command => path.basename(command.file) === file && command.argv[0] !== "--check").lane, "exclusive", file);
   const autoIntegration = commands.find(command => path.basename(command.file) === "review-flex-auto-integrate.js" && command.argv[0] !== "--check");
   assert.equal(autoIntegration.lane, "exclusive");
-  assert.equal(autoIntegration.timeoutMs, 900_000);
+  assert.equal(autoIntegration.timeoutMs, 1_800_000);
   const autoSyntax = parseCommandChain("node --check tests/review-flex-auto-integrate.js")[0];
   assert.equal(autoSyntax.lane, "syntax");
   assert.equal(autoSyntax.timeoutMs, 900_000);

@@ -4,6 +4,8 @@
 //   node tests/review2-b.js
 // PEM markers are assembled from parts so this file never carries a literal key header line.
 import "./test-env.js"; // B-179: scratch XDG_CONFIG_HOME before the bridge reads it
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { generateKeyPairSync, createPrivateKey } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import os from "node:os";
@@ -176,6 +178,11 @@ test("R-142: the header scan stays linear on adversarial patches", () => {
   }
 });
 
+// Inspect fixture Git's native interpretation independently of bridge admission.
+const fixtureGit = async (repo, args) => (await promisify(execFile)("git", args, {
+  cwd: repo, env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(scratchRoot, "empty-global"), GIT_CONFIG_NOSYSTEM: "1" },
+})).stdout;
+
 // ---------------------------------------------------------------------------- R-143
 async function makeRepo(name) {
   const repo = path.join(scratchRoot, name);
@@ -195,13 +202,15 @@ async function makeRepo(name) {
 
 test("R-143: the control-surface fingerprint covers .git/info/attributes and objects/info/alternates", async () => {
   const { repo, git } = await makeRepo("fingerprint");
+  const worktree = path.join(scratchRoot, "fingerprint-linked");
+  await git(["worktree", "add", "-q", "--detach", worktree]);
   const before = await gitControlSurfaceFingerprint(repo);
   assert.equal(before.ok, true, before.error);
   assert.equal(before.entries["common/info/attributes"], "missing");
   assert.equal(before.entries["common/objects/info/alternates"], "missing");
 
   await writeFile(path.join(repo, ".git", "info", "attributes"), "a.txt -diff\n", "utf8");
-  assert.match(await git(["check-attr", "diff", "--", "a.txt"]), /a\.txt: diff: unset/, "Git honours .git/info/attributes");
+  assert.match(await fixtureGit(repo, ["check-attr", "diff", "--", "a.txt"]), /a\.txt: diff: unset/, "Git honours .git/info/attributes");
   const afterAttributes = await gitControlSurfaceFingerprint(repo);
   assert.notEqual(afterAttributes.sha256, before.sha256);
   assert.deepEqual(gitControlSurfaceChanges(before, afterAttributes), ["common/info/attributes"]);
@@ -209,11 +218,10 @@ test("R-143: the control-surface fingerprint covers .git/info/attributes and obj
   const foreign = await makeRepo("fingerprint-foreign");
   await writeFile(path.join(foreign.repo, "object.txt"), "alternate-object-data\n", "utf8");
   const alternateObject = (await foreign.git(["hash-object", "-w", "object.txt"])).trim();
-  const missing = await runCommand("git", ["cat-file", "-t", alternateObject], repo, 30000);
-  assert.notEqual(missing.exitCode, 0, "the foreign object is unreachable before the alternates file exists");
+  await assert.rejects(fixtureGit(repo, ["cat-file", "-t", alternateObject]));
   await writeFile(path.join(repo, ".git", "objects", "info", "alternates"), `${path.join(foreign.repo, ".git", "objects").replace(/\\/g, "/")}\n`, "utf8");
-  const reachable = await runCommand("git", ["cat-file", "-t", alternateObject], repo, 30000);
-  assert.equal(reachable.stdout.trim(), "blob", "Git honours objects/info/alternates");
+  const reachable = await fixtureGit(repo, ["cat-file", "-t", alternateObject]);
+  assert.equal(reachable.trim(), "blob", "Git honours objects/info/alternates");
   const afterAlternates = await gitControlSurfaceFingerprint(repo);
   assert.deepEqual(gitControlSurfaceChanges(afterAttributes, afterAlternates), ["common/objects/info/alternates"]);
 
@@ -224,8 +232,6 @@ test("R-143: the control-surface fingerprint covers .git/info/attributes and obj
   assert.deepEqual(result.gitControlSurfaceChanges, ["common/info/attributes", "common/objects/info/alternates"]);
 
   // A linked worktree shares the common info/ and objects/ directories.
-  const worktree = path.join(scratchRoot, "fingerprint-linked");
-  await git(["worktree", "add", "-q", "--detach", worktree]);
   const linked = await gitControlSurfaceFingerprint(worktree);
   assert.equal(linked.ok, true, linked.error);
   assert.equal(linked.entries["common/info/attributes"], afterAlternates.entries["common/info/attributes"]);
@@ -241,6 +247,8 @@ test("R-143: the config inspection refuses a repository whose info/attributes or
   assert.equal((await inspectRepositoryGitControlSurface(clean.repo)).ok, true, "comment-only files are inert");
 
   const attributes = await makeRepo("inspect-attributes");
+  const worktree = path.join(scratchRoot, "inspect-linked");
+  await attributes.git(["worktree", "add", "-q", "--detach", worktree]);
   await writeFile(path.join(attributes.repo, ".git", "info", "attributes"), "# note\n*.txt filter=bridge-unsafe\n", "utf8");
   const refusedAttributes = await inspectRepositoryGitControlSurface(attributes.repo);
   assert.equal(refusedAttributes.ok, false);
@@ -255,8 +263,6 @@ test("R-143: the config inspection refuses a repository whose info/attributes or
   assert.deepEqual(refusedAlternates.unsafeKeys, ["objects/info/alternates"]);
 
   // Both are found from a linked worktree (the bridge inspects retained worktrees) and from a subdirectory.
-  const worktree = path.join(scratchRoot, "inspect-linked");
-  await attributes.git(["worktree", "add", "-q", "--detach", worktree]);
   assert.deepEqual((await inspectRepositoryGitControlSurface(worktree)).unsafeKeys, ["info/attributes"]);
   await mkdir(path.join(alternates.repo, "sub"), { recursive: true });
   assert.deepEqual((await inspectRepositoryGitControlSurface(path.join(alternates.repo, "sub"))).unsafeKeys, ["objects/info/alternates"]);

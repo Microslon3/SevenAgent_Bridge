@@ -33,6 +33,7 @@ function parseArguments(argv) {
     timeoutMs: 1000 * 60 * 5,
     json: false,
     healthOnly: false,
+    isolateState: false,
     readFile: false,
     requirePins: false,
   };
@@ -52,13 +53,15 @@ function parseArguments(argv) {
       index += 1;
     } else if (argument === "--json") options.json = true;
     else if (argument === "--health-only") options.healthOnly = true;
+    else if (argument === "--isolated-state") options.isolateState = true;
     else if (argument === "--read-file") options.readFile = true;
     else if (argument === "--require-pins") options.requirePins = true;
     else if (argument === "--help" || argument === "-h") {
-      process.stdout.write("Usage: node bin/live-smoke.js [--config <config.toml>] [--server <server.js>] [--agent planner] [--model provider/model[@variant]] [--timeout-ms 300000] [--health-only | --read-file] [--require-pins] [--json]\n--read-file requires an explicit --model and installed integrity pins; --server is incompatible with pin-required checks.\n");
+      process.stdout.write("Usage: node bin/live-smoke.js [--config <config.toml>] [--server <server.js>] [--agent planner] [--model provider/model[@variant]] [--timeout-ms 300000] [--health-only [--isolated-state] | --read-file] [--require-pins] [--json]\n--read-file requires an explicit --model and installed integrity pins; --server is incompatible with pin-required checks.\n");
       process.exit(0);
     } else throw new Error(`Unknown argument: ${argument}`);
   }
+  if (options.isolateState && !options.healthOnly) throw new Error("--isolated-state requires --health-only.");
   if (options.readFile) {
     if (options.healthOnly) throw new Error("--read-file and --health-only are alternatives.");
     if (!options.model) throw new Error("--read-file requires an explicitly selected --model provider/model[@variant].");
@@ -190,6 +193,17 @@ async function main() {
     modelRequirement = { provider: spec.slice(0, slash), model: spec.slice(slash + 1), ...(variant ? { variant } : {}) };
   }
   const fixture = await mkdtemp(path.join(tmpdir(), "bridge-live-smoke-"));
+  if (options.isolateState) {
+    // The Bridge reconciles persisted jobs as soon as the server starts. Keep
+    // health-only setup out of the selected project's queue and provider data.
+    Object.assign(env, {
+      CODEX_OPENCODE_STATE_DIR: path.join(fixture, "state"),
+      CODEX_OPENCODE_AUTO_RESUME_INTERRUPTED: "false",
+      XDG_DATA_HOME: path.join(fixture, "data"),
+      XDG_STATE_HOME: path.join(fixture, "xdg-state"),
+      XDG_CACHE_HOME: path.join(fixture, "cache"),
+    });
+  }
   const repo = path.join(fixture, "repo");
   const expectedReply = options.readFile ? `BRIDGE_READ_${randomBytes(24).toString("hex")}` : "LIVE_SMOKE_OK";
   const report = {
@@ -292,7 +306,8 @@ async function main() {
     }
   } finally {
     if (client) await client.close().catch(() => {});
-    const stateDir = path.resolve(String(entry.env.CODEX_OPENCODE_STATE_DIR || path.join(homedir(), ".codex", "codex-opencode-mcp")));
+    const smokeStateDir = options.isolateState ? env.CODEX_OPENCODE_STATE_DIR : entry.env.CODEX_OPENCODE_STATE_DIR;
+    const stateDir = path.resolve(String(smokeStateDir || path.join(homedir(), ".codex", "codex-opencode-mcp")));
     report.cleanup = await removeSmokeProjectDatabase(stateDir, repo).catch((error) => ({ removed: false, reason: String(error?.message || error) }));
     await rm(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
