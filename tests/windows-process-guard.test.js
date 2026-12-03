@@ -43,7 +43,10 @@ function launch(t, { native = true, guardPath = guard, command = process.execPat
   lines.on("line", (line) => {
     const event = JSON.parse(line);
     events.push(event);
-    if (event.type === "ready") child.stdin.write(`${JSON.stringify({ type: "launch", command, args, cwd, env: payloadEnv, timeoutMs, watchdogMs, watchdogDeadlineAt })}\n`);
+    if (event.type === "ready") {
+      const deadlineAt = watchdogDeadlineAt ?? (watchdogMs ? Date.now() + watchdogMs : undefined);
+      child.stdin.write(`${JSON.stringify({ type: "launch", command, args, cwd, env: payloadEnv, timeoutMs, watchdogMs, watchdogDeadlineAt: deadlineAt })}\n`);
+    }
   });
   let stdout = "";
   let stderr = "";
@@ -83,7 +86,11 @@ const descendantFixture = ["-e", `
 `];
 
 async function liveTree(harness) {
-  const line = await eventually(() => harness.output().stdout.match(/^\{.*\}\r?$/m)?.[0], "Test descendant never reached its ready marker.");
+  const line = await eventually(() => {
+    const marker = harness.output().stdout.match(/^\{.*\}\r?$/m)?.[0];
+    if (marker) return marker;
+    assert.equal(harness.child.exitCode, null, `Supervisor exited before the fixture was ready: ${JSON.stringify(harness.events)} ${harness.output().stderr}`);
+  }, "Test descendant never reached its ready marker.");
   const { parent, descendant } = JSON.parse(line);
   const guardPid = harness.events.find((event) => event.type === "launched")?.payloadPid;
   assert.ok(Number.isInteger(guardPid));
@@ -160,9 +167,9 @@ test("timeout terminates the native guard and its test descendants", { skip: win
   await eventually(() => pids.every((pid) => !stillRunning(pid)), "The timed-out job still has live processes.");
 });
 
-test("heartbeat renews the Rust watchdog until the owner stops sending it", { skip: windowsOnly, timeout: 15_000 }, async (t) => {
-  const watchdogMs = 1_500;
-  const harness = launch(t, { args: descendantFixture, watchdogMs, watchdogDeadlineAt: Date.now() + watchdogMs });
+test("heartbeat renews the Rust watchdog until the owner stops sending it", { skip: windowsOnly, timeout: 20_000 }, async (t) => {
+  const watchdogMs = 3_000;
+  const harness = launch(t, { args: descendantFixture, watchdogMs });
   const pids = await liveTree(harness);
   const heartbeat = () => harness.child.stdin.write(`${JSON.stringify({ type: "heartbeat", deadlineAt: Date.now() + watchdogMs })}\n`);
   heartbeat();

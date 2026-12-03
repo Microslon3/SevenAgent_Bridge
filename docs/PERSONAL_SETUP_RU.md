@@ -47,18 +47,26 @@ node bin/setup.js --project-dir "$bridgeProject" --skills --yes
 проекта используйте именно `bin/setup.js`: общий `bin/install.js` отвечает за
 другой сценарий установки и откажется принимать `--project-dir`.
 
-| Что создаётся | Путь внутри проекта |
+| Что создаётся | Путь |
 | --- | --- |
 | Регистрация MCP | `.codex/config.toml` |
 | Конфигурация OpenCode, роли и навыки воркеров | `.codex/opencode-bridge-runtime/opencode/` |
-| Очереди, SQLite, логи и манифест установки | `.codex/codex-opencode-mcp/` |
-| Рабочие копии заданий | `.codex/codex-opencode-mcp/worktrees/<project-key>/` |
-| Данные входа, состояние и кеш OpenCode | `.codex/codex-opencode-mcp/opencode-data/`, `opencode-state/`, `opencode-cache/` |
+| Очереди, SQLite, логи и манифест установки | `$HOME/.sevenagent-bridge/<идентификатор>` |
+| Рабочие копии заданий | `worktrees/<project-key>/` в закрытом каталоге |
+| Данные входа, состояние и кеш OpenCode | `opencode-data/`, `opencode-state/`, `opencode-cache/` в закрытом каталоге |
 | Навыки для Codex при `--skills` | `.agents/skills/bridge-*/` |
 
 Строка `CODEX_OPENCODE_WORKTREE_ROOT = "global"` в сгенерированном TOML —
 внутреннее обозначение каталога worktrees относительно настроенного состояния
-Bridge. В этом режиме состояние находится внутри выбранного проекта.
+Bridge. Закрытое состояние доступно учётной записи пользователя на уровне ОС.
+Установщик показывает точный путь и проверяет, что он находится за пределами
+выбранного checkout и известных Git worktrees. Идентификатор зависит от
+абсолютного пути checkout. Одноимённые репозитории в разных каталогах имеют
+разные идентификаторы. При переносе checkout сохраните прежний путь состояния
+и резервную копию `.codex/config.toml`. В перемещённом проекте удалите прежнюю
+таблицу `[mcp_servers.opencode]` с её вложенными таблицами, оставив остальные
+настройки, и выполните установку по новому пути. Старые записи очереди и рабочие
+копии остаются привязанными к исходному пути.
 
 Установка использует профиль `pure`, одного OpenCode-воркера одновременно,
 отключённые автоматическую интеграцию и смену модели Builder, внешние плагины и
@@ -92,7 +100,7 @@ Bridge. В этом режиме состояние находится внут�
 
 ```powershell
 $bridgeProject = 'D:\Projects\MyProject'
-$bridgeState = Join-Path $bridgeProject '.codex/codex-opencode-mcp'
+$bridgeState = 'C:\Users\you\.sevenagent-bridge\<идентификатор>'
 $env:XDG_CONFIG_HOME = Join-Path $bridgeProject '.codex/opencode-bridge-runtime'
 $env:XDG_DATA_HOME = Join-Path $bridgeState 'opencode-data'
 $env:XDG_STATE_HOME = Join-Path $bridgeState 'opencode-state'
@@ -100,6 +108,37 @@ $env:XDG_CACHE_HOME = Join-Path $bridgeState 'opencode-cache'
 opencode auth login
 opencode models
 ```
+
+Скопируйте значение `CODEX_OPENCODE_STATE_DIR` из локального `.codex/config.toml`
+в `$bridgeState` перед запуском. Оно совпадает с путём `Private project state`,
+который показывает установщик.
+
+### Перенос состояния из старой установки
+
+Сначала закройте Codex, OpenCode и отдельные воркеры очереди. Если остались
+сохранённые рабочие копии заданий, завершите работу с ними через прежнюю
+установку. Затем проверьте план и примените его:
+
+```powershell
+node bin/setup.js --project-dir $bridgeProject --migrate-project-state --dry-run
+node bin/setup.js --project-dir $bridgeProject --migrate-project-state --yes
+```
+
+Установщик блокирует запись в исходные базы на время переноса и проверяет
+целостность снимков SQLite и расшифровку контрольной записи очереди до смены
+регистрации. После окончания проверьте новое значение `CODEX_OPENCODE_STATE_DIR`,
+перезапустите Codex и проверьте `/mcp`, очередь и вход в OpenCode по новым путям.
+Старая папка `.codex/codex-opencode-mcp/` остаётся резервной копией. Уберите её
+из checkout только после проверки результата и отдельного подтверждения её
+удаления или переноса в защищённый каталог.
+
+При занятой базе остановите процессы, указанные в плане. При сбое перед сменой
+регистрации оставьте старую папку на месте. Проверьте проектный TOML, его файл
+`config.toml.setup-backup-*` и `installation-pending.json` в новом каталоге.
+Если регистрация всё ещё указывает на старое состояние, переместите созданную
+копию из нового каталога в защищённое место перед повторным запуском.
+Если ключ или учётные данные уже попали в историю Git, отзовите или смените их
+у провайдера и отдельно проверьте историю и экспортированные резервные копии.
 
 После выбора провайдера сохраните точный идентификатор нужной модели из списка
 OpenCode. Затем закройте это отдельное окно, чтобы его переменные не влияли на
@@ -113,6 +152,15 @@ OpenCode. Затем закройте это отдельное окно, что
 `CODEX_OPENCODE_ALLOW_SENSITIVE_ENV = "true"`. Это явное разрешение передавать
 выбранный ключ OpenCode; оно не требуется для отдельного входа через CLI.
 Не записывайте значение ключа в общий TOML или в репозиторий.
+
+Для роли `sanitizedWorkspace` в OpenCode V1 закреплён провайдер `openai`.
+Именованный профиль использует только его запись OpenAI в `auth.json`.
+Для профиля по умолчанию без имени можно включить `OPENAI_API_KEY` через
+те же настройки `env_vars`, `CODEX_OPENCODE_PASSTHROUGH_ENV` и
+`CODEX_OPENCODE_ALLOW_SENSITIVE_ENV`. Если в этом профиле есть и запись OpenAI,
+и разрешённый ключ окружения, Bridge откажется запускать роль до выбора
+одного источника. Подготовительные команды получают пустое окружение
+авторизации. В OpenCode V2 роль `sanitizedWorkspace` недоступна.
 
 Подписка учитывается выбранным провайдером и маршрутом. Этот мост не объединяет
 лимиты Codex и OpenCode и не преобразует подписку одного сервиса в API другого.

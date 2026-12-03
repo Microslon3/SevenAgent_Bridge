@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { mkdir, open, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, test } from "node:test";
 import { promisify } from "node:util";
+import { buildTrustedGitEnv, gitIndexHasGitlinks, runTrustedGit, trustedGitArgs } from "../lib/git-control.js";
+import { getTrustedGitExecutable, GIT_EXECUTABLE_ENV, isGitExecutable } from "../lib/git-executable.js";
+import { createCommandRuntime } from "../lib/run-command.js";
+import { createStateDatabase } from "../lib/state/database.js";
 import { createWorktreeRuntime } from "../lib/worktrees.js";
 import { isolatedRunnerEnvironment } from "./isolated-runner-checks.js";
 
@@ -27,6 +31,76 @@ async function repository(name) {
     "commit", "-q", "--allow-empty", "-m", "baseline");
   return cwd;
 }
+
+test("early root discovery, index inspection and CLI Git use the same absolute executable", async () => {
+  const cwd = await repository("selected-git");
+  const executable = getTrustedGitExecutable();
+  const calls = [];
+  const execute = promisify(execFile);
+  const recordExecution = (file, args, options) => {
+    calls.push({ file, args });
+    return execute(file, args, options);
+  };
+  const { runCommand } = createCommandRuntime({
+    execFileAsync: recordExecution, isGitExecutable, gitCommandAdmission: () => null,
+    buildTrustedGitEnv, trustedGitArgs,
+  });
+  const database = createStateDatabase({ runCommand });
+  const resolved = await database.resolveProjectGitRoot(cwd);
+  assert.equal(resolved.ok, true, resolved.error);
+  assert.ok(calls[0].args.includes("--show-toplevel"));
+
+  const gitDir = path.join(cwd, ".git");
+  assert.equal(await gitIndexHasGitlinks(gitDir, buildTrustedGitEnv({ GIT_DIR: gitDir }), {
+    spawnProcess: (file, args, options) => {
+      calls.push({ file, args });
+      return spawn(file, args, options);
+    },
+  }), false);
+  assert.equal(calls[1].args[0], "ls-files");
+
+  const cli = await runTrustedGit(["--version"], cwd, 15_000, null, { execFile: recordExecution });
+  assert.match(cli.stdout, /^git version /);
+  assert.equal(calls.length, 3);
+  assert.ok(path.isAbsolute(executable));
+  assert.deepEqual(calls.map(call => call.file), [executable, executable, executable]);
+});
+
+test("Windows Git selection is independent of working directory and implicit search policy", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const primary = await repository("selected-primary");
+  const linked = path.join(root, "selected linked");
+  await git(primary, "worktree", "add", "-q", "--detach", linked);
+  const getPath = `import { getTrustedGitExecutable } from ${JSON.stringify(new URL("../lib/git-executable.js", import.meta.url).href)};
+    process.stdout.write(getTrustedGitExecutable());`;
+  const execute = promisify(execFile);
+  for (const [cwd, disableCurrentDirectoryLookup] of [[primary, false], [linked, true]]) {
+    const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
+      !/^(?:PATH|NoDefaultCurrentDirectoryInExePath)$/i.test(key)));
+    childEnv.Path = root;
+    if (disableCurrentDirectoryLookup) childEnv.NoDefaultCurrentDirectoryInExePath = "1";
+    const { stdout } = await execute(process.execPath, ["--input-type=module", "-e", getPath], {
+      cwd, env: childEnv, timeout: 15_000, windowsHide: true,
+    });
+    assert.equal(stdout, getTrustedGitExecutable());
+  }
+});
+
+test("a client entry can select Git before the first launch, and an unavailable path stops dispatch", async () => {
+  const url = new URL("../lib/git-control.js", import.meta.url).href;
+  const missing = path.join(root, process.platform === "win32" ? "missing.exe" : "missing");
+  const code = `import { runTrustedGit } from ${JSON.stringify(url)};
+    process.env[${JSON.stringify(GIT_EXECUTABLE_ENV)}] = process.argv[1];
+    const result = await runTrustedGit(["--version"], process.cwd(), 1000, null,
+      { execFile: () => { throw new Error("unexpected execution"); } });
+    process.stdout.write(JSON.stringify(result));`;
+  const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", code, missing],
+    { cwd: root, env, timeout: 15_000 });
+  const result = JSON.parse(stdout);
+  assert.equal(result.exitCode, "git_executable_unavailable");
+  assert.match(result.stderr, /must name an existing, absolute Git executable/);
+});
 
 test("checkpoint rejects the control surface before requesting a status listing", async () => {
   const denied = { ok: false, errorType: "git_repository_config_unsafe" };

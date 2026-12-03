@@ -18,8 +18,6 @@ enum Operation {
     GitPatch,
     ValidationAdmission,
     ToolsCatalog,
-    LockSnapshot,
-    LockMutation,
 }
 
 impl Operation {
@@ -29,8 +27,6 @@ impl Operation {
             "--git-patch-v1" => Some(Self::GitPatch),
             "--validation-admission-v1" => Some(Self::ValidationAdmission),
             "--tools-catalog-v1" => Some(Self::ToolsCatalog),
-            "--lock-snapshot-v1" => Some(Self::LockSnapshot),
-            "--lock-mutation-v1" => Some(Self::LockMutation),
             _ => None,
         }
     }
@@ -41,8 +37,6 @@ impl Operation {
             2 => Some(Self::GitPatch),
             3 => Some(Self::ValidationAdmission),
             4 => Some(Self::ToolsCatalog),
-            5 => Some(Self::LockSnapshot),
-            6 => Some(Self::LockMutation),
             _ => None,
         }
     }
@@ -69,14 +63,6 @@ impl Operation {
                 let request = serde_json::from_slice(input)?;
                 let tools = bridge_core::tools_catalog::advertise_tools(request);
                 serde_json::to_writer(output, &tools)?;
-            }
-            Self::LockMutation => {
-                bridge_core::lock_mutation::write_reply(serde_json::from_slice(input)?, output)?;
-            }
-            Self::LockSnapshot => {
-                let request = serde_json::from_slice(input)?;
-                let rows = bridge_core::lock_snapshot::lock_snapshot(request)?;
-                serde_json::to_writer(output, &rows)?;
             }
         }
         Ok(())

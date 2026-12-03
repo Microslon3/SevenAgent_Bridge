@@ -337,9 +337,9 @@ $core = (Resolve-Path native/bridge-core/target/release/bridge-core.exe).Path
 node bin/verify-isolated.js --node tests/review-tools-list-budget.js --rust-mcp $core
 ~~~
 
-## 20. SQLite lock snapshots in Rust
+## 20. SQLite lock snapshot experiment
 
-For a configured Bridge core, the lock registry delegates the sweep and
+In commit cb4210a, the lock registry delegated the sweep and
 snapshot used by list_agent_locks to --lock-snapshot-v1. The Node runtime
 resolves the project database and applies its schema migrations first.
 The core opens that database with rusqlite and uses one SQLite transaction
@@ -359,9 +359,9 @@ node --test tests/lock-snapshot-rust.test.js tests/native-core-resident.test.js
 node bin/verify-isolated.js --node tests/property-locks.js
 ~~~
 
-## 21. SQLite lock acquisition, renewal and release in Rust
+## 21. SQLite lock mutation experiment
 
-A configured Bridge core can acquire, renew and release locks through
+Commit d344a2c added the experimental acquire, renew and release operations through
 --lock-mutation-v1. The Node runtime validates paths, bootstraps the
 SQLite schema, generates lock IDs and tokens, and owns heartbeat timers.
 Rust receives token and task digests for persistence. The acquire
@@ -382,3 +382,16 @@ cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
 node --test tests/lock-mutation-rust.test.js tests/lock-snapshot-rust.test.js tests/native-core-resident.test.js
 node bin/verify-isolated.js --node tests/property-locks.js
 ~~~
+
+## 22. Node.js lock operations
+
+The MCP server uses Node.js for SQLite lock acquisition, renewal, release
+and listing. Expiry cleanup and listing share one transaction. Renewal
+checks the durable deadline after obtaining the SQLite write lock and
+rolls back a partial scope. The native lock experiment and its bundled
+SQLite dependency were removed from the core. Commits cb4210a and d344a2c retain the experimental code
+and tests. The Windows process guard owns native supervision and Job
+Object cleanup.
+
+The broader Rust migration is paused. Existing native operations remain
+tracked by their Windows and Rust/Node compatibility checks.

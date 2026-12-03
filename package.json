@@ -9,6 +9,9 @@
   },
   "scripts": {
     "test:platform": "node --test tests/platform-portability.test.js",
+    "test:rust": "node .github/scripts/test-rust.js core",
+    "test:rust:windows-guard": "node .github/scripts/test-rust.js windows-guard",
+    "audit:dependencies": "node .github/scripts/audit-dependencies.js",
     "test": "npm run test:packaging && npm run test:smoke && npm run test:command-boundary && npm run test:pi && node bin/test-runner.js",
     "test:packaging": "node bin/skill-package.js --check && node --test tests/skill-package.test.js tests/orchestration-diagnostics.test.js tests/install-choices.test.js tests/agensi-package.test.js tests/opencode-v2.test.js tests/v2-runtime-profile.test.js tests/v2-plugin-profile.test.js tests/setup-v2-gemini.test.js tests/fresh-healthcheck-v2-plugin.test.js tests/merge-blockers.test.js tests/project-setup.test.js",
     "test:agensi": "node --test tests/agensi-package.test.js",

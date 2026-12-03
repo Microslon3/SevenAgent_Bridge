@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { formatReport, runDailyDoctor } from "./daily-doctor.js";
+import { promisify } from "node:util";
+import { formatReport, gitSnapshot, runDailyDoctor } from "./daily-doctor.js";
 
 const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
@@ -54,7 +55,7 @@ function fixture() {
   writeCodex();
   writeClaude();
   const run = () => runDailyDoctor({ configPath, cwd: tree, claudeConfigPath });
-  return { root, serverPath, manifestPath, env, writeCodex, writeClaude, run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, tree, configPath, claudeConfigPath, git, serverPath, manifestPath, env, writeCodex, writeClaude, run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 test("consistent pins and a matching Claude Code entry are healthy", async () => {
@@ -67,6 +68,83 @@ test("consistent pins and a matching Claude Code entry are healthy", async () =>
   } finally {
     f.cleanup();
   }
+});
+
+test("the manual doctor includes untracked files even if local Git configuration hides them", (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  assert.equal(f.git("config", "status.showUntrackedFiles", "no").status, 0);
+  writeFileSync(path.join(f.tree, "untracked.txt"), "untracked\n");
+  const doctor = (options) => spawnSync(process.execPath, ["bin/daily-doctor.js", "--cwd", f.tree,
+    "--config", f.configPath, "--claude-config", f.claudeConfigPath, ...options], { encoding: "utf8", timeout: 30_000 });
+  const text = doctor([]);
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /^Git: dirty \(1 entries\)$/m);
+  const json = doctor(["--json"]);
+  assert.equal(json.status, 0, json.stderr);
+  const { git } = JSON.parse(json.stdout);
+  assert.equal(git.clean, false);
+  assert.equal(git.changedEntries, 1);
+});
+
+test("doctor refuses unsupported local controls before requesting file status", async (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  assert.equal(f.git("config", "filter.fixture.required", "false").status, 0);
+  const execute = promisify(execFile);
+  const calls = [];
+  const git = await gitSnapshot(f.tree, { execFile: (file, args, options) => {
+    calls.push(args);
+    return execute(file, args, options);
+  } });
+  assert.equal(git.ok, false);
+  assert.equal(git.clean, false);
+  assert.match(git.error, /filter\.fixture\.required/);
+  assert.ok(calls.some(args => args.includes("config")));
+  assert.ok(calls.every(args => !args.includes("status")));
+  assert.match(formatReport({ ...await f.run(), git }), /^Git: unavailable .*filter\.fixture\.required/m);
+});
+
+test("doctor gives Git a minimal environment and refuses an incomplete timed-out status", async (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const previous = process.env.DOCTOR_TEST_SECRET;
+  t.after(() => {
+    if (previous === undefined) delete process.env.DOCTOR_TEST_SECRET;
+    else process.env.DOCTOR_TEST_SECRET = previous;
+  });
+  process.env.DOCTOR_TEST_SECRET = "fixture-only";
+  const execute = promisify(execFile);
+  const git = await gitSnapshot(f.tree, { execFile: (file, args, options) => {
+    assert.ok(path.isAbsolute(file));
+    assert.equal(options.env.DOCTOR_TEST_SECRET, undefined);
+    assert.ok(options.timeout > 0);
+    assert.ok(options.maxBuffer > 0);
+    if (args.includes("status")) {
+      return execute(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { ...options, timeout: 80 });
+    }
+    return execute(file, args, options);
+  } });
+  assert.equal(git.ok, false);
+  assert.equal(git.clean, false);
+  assert.match(git.error, /timed out/i);
+});
+
+test("doctor refuses status truncated by the output cap", async (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const execute = promisify(execFile);
+  const git = await gitSnapshot(f.tree, { execFile: (file, args, options) => {
+    if (args.includes("status")) {
+      return execute(process.execPath, ["-e", "process.stdout.write('?? fixture.txt\\0'.repeat(100))"],
+        { ...options, maxBuffer: 128 });
+    }
+    return execute(file, args, options);
+  } });
+  assert.equal(git.ok, false);
+  assert.equal(git.clean, false);
+  assert.equal(git.changedEntries, 0);
+  assert.match(git.error, /output limit/);
 });
 
 test("a stale plugin-manifest pin is a structured failure, not healthy", async () => {

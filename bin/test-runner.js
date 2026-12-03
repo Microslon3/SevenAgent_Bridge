@@ -7,6 +7,7 @@ import { createWriteStream } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { getTrustedGitExecutable } from "../lib/git-executable.js";
 import { readSkipLedger, SKIP_METADATA_PREFIX } from "../tests/skip-gate.js";
 import { fileURLToPath } from "node:url";
 import { isMainModule } from "./main-module.js";
@@ -361,7 +362,7 @@ export async function createTestFixtureRoot() {
   const canonical = await realpath(directory), parent = await realpath(tmpdir());
   if (!canonical.startsWith(parent + path.sep) || (await lstat(directory)).isSymbolicLink())
     throw new Error("The test fixture root must be a real directory under the system temp directory.");
-  const git = await boundedUtility("git", ["-C", directory, "rev-parse", "--is-inside-work-tree"]);
+  const git = await boundedUtility(getTrustedGitExecutable(), ["-C", directory, "rev-parse", "--is-inside-work-tree"]);
   if (git.ok || git.code !== 128 || !/not a git repository/i.test(git.output))
     throw new Error("Test TEMP must be outside every Git repository: " + directory);
   return directory;

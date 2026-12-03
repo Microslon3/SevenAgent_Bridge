@@ -12,6 +12,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { getTrustedGitExecutable } from "../lib/git-executable.js";
 import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, realpathSync } from "node:fs";
@@ -81,7 +82,7 @@ function field(text, label) {
 }
 
 async function git(cwd, args) {
-  const result = await execFileAsync("git", args, { cwd, windowsHide: true });
+  const result = await execFileAsync(getTrustedGitExecutable(), args, { cwd, windowsHide: true });
   return result.stdout;
 }
 
@@ -197,6 +198,7 @@ async function main() {
     // The Bridge reconciles persisted jobs as soon as the server starts. Keep
     // health-only setup out of the selected project's queue and provider data.
     Object.assign(env, {
+      CODEX_OPENCODE_PROJECT_DIR: "",
       CODEX_OPENCODE_STATE_DIR: path.join(fixture, "state"),
       CODEX_OPENCODE_AUTO_RESUME_INTERRUPTED: "false",
       XDG_DATA_HOME: path.join(fixture, "data"),
