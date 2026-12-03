@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { PassThrough } from "node:stream";
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -21,7 +22,8 @@ import { resolvePluginManifestEntryPath } from "./bin/plugin-manifest-paths.js";
 import { libDigest, libPinError } from "./bin/lib-digest.js";
 import { LIKELY_SECRET_PATTERNS, redactLikelySecrets, redactSensitiveText, patchLikelySecretLines, sanitizePersistedValue, sanitizeLogValue, failureSummary } from "./lib/redaction.js";
 import { gitIndexHasGitlinks, gitOutputPath, readGitControlFile } from "./lib/git-control.js";
-import { binaryTextFilesInPatch, patchFileEntries, diffStatFromPatch } from "./lib/git-patch.js";
+import { binaryTextFilesInPatch, patchFileEntries, diffStatFromPatch, createNativeGitPatchInspector } from "./lib/git-patch.js";
+import { createNativeCoreRunner } from "./lib/native-core.js";
 import { createBridgeConfig } from "./lib/config.js";
 import { createAttestationCacheRuntime, attestationInputFingerprint, resolveAttestationExecutable } from "./lib/attestation-cache.js";
 import { createLoggingRuntime } from "./lib/logging.js";
@@ -1798,8 +1800,11 @@ const { runCommand, runSpawnCommand } = createCommandRuntime({
 
 
 
+const runBridgeNativeCore = createNativeCoreRunner({ runCommand, reuseProcess: true });
+
 const { validationCommandTrustError, validationPathValue, resolveWindowsNodeShim, resolveValidationExecutable, prepareValidationCommand, VALIDATION_PREFLIGHT_FIX, validationCommandPreflightError, runValidationProcess, runValidationGate } = createValidationRuntime({
   CONFIG,
+  runNativeCore: runBridgeNativeCore,
   buildValidationEnv,
   sha256File,
   runCommand,
@@ -2561,19 +2566,16 @@ const {
   detectsOpenCodeFallback,
   modelEvidenceFromEvent,
   emptyOpenCodeUsage,
-  addStepFinishUsage,
   formatOpenCodeUsage,
-  emptyToolWeights,
-  toolWeightSession,
-  noteToolUse,
-  noteStepFinish,
-  heaviestToolCalls,
   mergeHeavyToolCalls,
   formatHeavyToolCalls,
   inspectOpenCodeEventStream,
+  inspectOpenCodeEventStreamWithNativeMetrics,
   detectsOpenCodeApiError,
 } = createOpenCodeEventRuntime({
   CONFIG,
+  runNativeCore: runBridgeNativeCore,
+  runCommand,
 });
 
 const { readAgentDefinition, buildSubagentProxyPrompt, resolveAgent } = createAgentResolutionRuntime({ DEFAULT_SUBAGENT_PROXY_AGENT, MCP_CONTRACTOR_ORCHESTRATOR_AGENT, MCP_ORCHESTRATOR_AGENT, MCP_SANITIZED_READER_AGENT, OPENCODE_AGENT_DIR, ORCHESTRATOR_AGENT_ALIASES, availableAgentLabels, debugAgentExists, listAvailableAgents, normalizeOrchestratorModeValue: (...args) => normalizeOrchestratorModeValue(...args), sanitizeAgentName });
@@ -2686,7 +2688,7 @@ async function loadProjectAgentPolicy(
 
 const { callerPathSpellings, pathSpeller, buildCompactPrompt, dependencyRequestPayloadSchema, DEPENDENCY_ABSENT, parseDependencyRequest, openCodePromptArgument, openCodeRunArgs, OPENCODE_WINDOWS_COMMAND_LINE_LIMIT, OPENCODE_POSIX_ARGUMENT_BYTE_LIMIT, openCodeCommandLineLengthError, commandShape, timeoutForAgent, unboundedTimeoutForAgent, isTimeoutResult, applyRateLimitOutcome, rateLimitPauseReason, classifyResultError, createPhaseClock, PHASE_LABELS, formatPhaseTimings } = createOpenCodeCommandRuntime({ CONFIG, DEFAULT_RETURN_FORMAT, OPENCODE_EXE, defaultBuilderTimeoutMs, defaultContractorOrchestratorTimeoutMs, defaultOrchestratorTimeoutMs, defaultReadOnlyAgentTimeoutMs, defaultWriteAgentTimeoutMs, getOpenCodeWorkerProfile: () => openCodeProfileRuntime.current(), isOrchestratorAgent: (...args) => isOrchestratorAgent(...args), nowMs });
 
-const { runOpenCode, readOnlyResultRetryable, runOpenCodeWithPolicy, readOnlyRetryBudgetExhaustedResult, logOpenCodeResult } = createOpenCodeRunRuntime({ CONFIG, MCP_CONTRACTOR_ORCHESTRATOR_AGENT, OPENCODE_EXE, acquireProviderLease, agentIdleTimeoutForModel, allowlistedModelOverride, applyModelOverrideToMetadata, applyRateLimitOutcome, buildOpenCodeEnv, classifyResultError, clearAgentActivity, combineAbortSignals: (...args) => combineAbortSignals(...args), commandShape, containmentRecord, createIsolatedOpenCodeRuntime, defaultWriteAgentTimeoutMs, delayWithSignal, detectsOpenCodeFallback, effectiveReadOnlyMetadataError, emptyOpenCodeUsage, getOpenCodeWorkerProfile: () => openCodeProfileRuntime.current(), inspectOpenCodeEventStream, isManagedReadOnlyAgent: (...args) => isManagedReadOnlyAgent(...args), isTimeoutResult, logEvent, maxReadOnlyAgentRetries, mergeHeavyToolCalls, modelPauseKeyForMetadata, noteAgentActivity, nowMs, openCodeCommandLineLengthError, openCodeRunArgs, parseDependencyRequest, providerKeyForMetadata, providerSlotWaitStorage, providerSlotWaitingJobs, quarantineProviderLease, quotaGroupProviderKeys, rateLimitPauseReason, readAgentDebugMetadata, readAgentDebugMetadataUncached, reattestAgentMetadata, recordProviderCooldown, recordRateLimitPause, releaseProviderLease, runSpawnCommand, startProviderLeaseHeartbeat, summarizeStderr, timeoutForAgent, verifyExternalPluginPolicy, wipeIsolatedOpenCodeRuntime, externalRunnerSelection: (...args) => externalRunnerSelection(...args), runExternalCli: (...args) => runExternalCli(...args) });
+const { runOpenCode, readOnlyResultRetryable, runOpenCodeWithPolicy, readOnlyRetryBudgetExhaustedResult, logOpenCodeResult } = createOpenCodeRunRuntime({ CONFIG, MCP_CONTRACTOR_ORCHESTRATOR_AGENT, OPENCODE_EXE, acquireProviderLease, agentIdleTimeoutForModel, allowlistedModelOverride, applyModelOverrideToMetadata, applyRateLimitOutcome, buildOpenCodeEnv, classifyResultError, clearAgentActivity, combineAbortSignals: (...args) => combineAbortSignals(...args), commandShape, containmentRecord, createIsolatedOpenCodeRuntime, defaultWriteAgentTimeoutMs, delayWithSignal, detectsOpenCodeFallback, effectiveReadOnlyMetadataError, emptyOpenCodeUsage, getOpenCodeWorkerProfile: () => openCodeProfileRuntime.current(), inspectOpenCodeEventStream: inspectOpenCodeEventStreamWithNativeMetrics, isManagedReadOnlyAgent: (...args) => isManagedReadOnlyAgent(...args), isTimeoutResult, logEvent, maxReadOnlyAgentRetries, mergeHeavyToolCalls, modelPauseKeyForMetadata, noteAgentActivity, nowMs, openCodeCommandLineLengthError, openCodeRunArgs, parseDependencyRequest, providerKeyForMetadata, providerSlotWaitStorage, providerSlotWaitingJobs, quarantineProviderLease, quotaGroupProviderKeys, rateLimitPauseReason, readAgentDebugMetadata, readAgentDebugMetadataUncached, reattestAgentMetadata, recordProviderCooldown, recordRateLimitPause, releaseProviderLease, runSpawnCommand, startProviderLeaseHeartbeat, summarizeStderr, timeoutForAgent, verifyExternalPluginPolicy, wipeIsolatedOpenCodeRuntime, externalRunnerSelection: (...args) => externalRunnerSelection(...args), runExternalCli: (...args) => runExternalCli(...args) });
 // Q-012: codex and agy as external runners; inert unless CODEX_OPENCODE_EXTERNAL_RUNNERS lists one.
 const { externalRunnerName, externalRunnerSelection, externalRunnerStartupProblems, buildRunnerEnv, resolveRunnerExecutable, verifyRunnerExecutable, runExternalCli, externalRunnerStatusLines, captureTargetState, targetStateChanges } = createExternalRunnersRuntime({ acquireProviderLease, activeModelOverrideAllowlist, agentIdleTimeoutForModel, allowlistedModelOverride, classifyResultError, clearAgentActivity, closeDb, combineAbortSignals: (...args) => combineAbortSignals(...args), CONFIG, containmentRecord, DEFAULT_OPENCODE_CONFIG_DIR, effectiveBridgeStateDirectory, isOrchestratorAgent: (...args) => isOrchestratorAgent(...args), isTimeoutResult, logEvent, modelPauseKeyForMetadata, noteAgentActivity, nowMs, OPENCODE_BASE_ENV_KEYS, openCodeCommandLineLengthError, openCodePromptArgument, openLockDb, parseDependencyRequest, parseModelAllowlistEntry, providerKeyForMetadata, providerSlotWaitingJobs, providerSlotWaitStorage, quarantineProviderLease, quotaGroupProviderKeys, rateLimitPauseReason, recordProviderCooldown, recordRateLimitPause, releaseProviderLease, resolveWindowsNodeShim, runCommand, runGitReadOnlyCommand, runSpawnCommand, SENSITIVE_ENV_PATTERN, sha256File, startProviderLeaseHeartbeat, summarizeStderr, USER_HOME_DIR });
 
@@ -2981,8 +2983,11 @@ function truncateResultText(value, limit = CONFIG.queueResultMaxChars) {
   return truncateStoredResultText(value, limit);
 }
 
+const inspectNativeGitPatch = createNativeGitPatchInspector(runBridgeNativeCore);
+
 const { attachRetainedWorktree, claimRetainedWorktree, releaseRetainedWorktreeClaim, recoverStaleWorktreeClaims, worktreeArtifactStatus, isBridgeGeneratedWorktree, generatedWorktreeRootForCwd, filterGeneratedWorktreeFiles, resolveWorktreeRoot, shouldUseWorktree, makeWorktreeBranchName, inspectSourceCheckpointState, dirtyCheckpointDetails, reconcileWorktreeArtifactRegistry, reserveWorktreeArtifact, markWorktreeArtifactState, releaseFailedWorktreeReservation, measureRetainedWorktreeBytes, updateRetainedWorktreeMeasurement, createWorktreeForJob, collectWorktreeDiff, cleanupWorktree, cleanupWorktreeUntimed, formatWorktreeSummary, RETAINED_WORKTREE_STATUSES, worktreeTestHooks } = createWorktreeRuntime({
   CONFIG,
+  inspectNativeGitPatch,
   processIsAlive: (...args) => processIsAlive(...args),
   inspectWorktreeSourceIdentity: (...args) => inspectWorktreeSourceIdentity(...args),
   continuedWorktreeSummary,
@@ -3009,7 +3014,7 @@ const { integrationPreviewReuse, sweepIntegrationPreviews, ensureIntegrationPrev
 
 const { integratePatchSerially, recoverIntegrationRepositorySerially, INTEGRATION_QUARANTINE_RESOLUTION_MODES, verifyQuarantinedOperationRestored, integrationQuarantineOperator, resolveIntegrationQuarantine, formatIntegrationQuarantineResolution } = createIntegrationSerialRuntime({ worktreeArtifactStatus, CONFIG, DEFAULT_LOCK_TTL_MS, INTEGRATION_RECOVERY_BLOCKED_ROOTS, INTEGRATION_RESOLVED_STATUSES, abortSignalErrorType: (...args) => abortSignalErrorType(...args), acquireHardLock: (...args) => acquireHardLock(...args), enqueueIntegrationCleanup: (...args) => enqueueIntegrationCleanup(...args), cleanupIntegratedBatchWorktreesWhileLocked: (...args) => cleanupIntegratedBatchWorktreesWhileLocked(...args), cleanupIntegratedWorktreeWhileLocked: (...args) => cleanupIntegratedWorktreeWhileLocked(...args), closeDb, conflictPathsFromConflict, exactIntegrationFileSnapshot, integratePatchWithoutSerialLock: (...args) => integratePatchWithoutSerialLock(...args), integrationJournalDiagnosis, integrationRecoveryBaseline, integrationRecoveryErrorText, logEvent, openLockDb, readIntegrationJournalFileEvidence, readIntegrationOperationSummary, recoverIntegrationOperationsWhileLocked, releaseHardLock: (...args) => releaseHardLock(...args), runCommand, startHardLockHeartbeat: (...args) => startHardLockHeartbeat(...args), transitionIntegrationOperation, truncateText });
 
-const { integratePatchWithoutSerialLock, integrationCleanupTargetStateError, cleanupIntegratedWorktreeWhileLocked, cleanupIntegratedBatchWorktreesWhileLocked, recordChangedFiles, getIntegrationScratchCleanupTestHook, setIntegrationScratchCleanupTestHook } = createIntegrationApplyRuntime({ CONFIG, INTEGRATION_RECOVERY_BLOCKED_ROOTS, abortSignalErrorType: (...args) => abortSignalErrorType(...args), applyPatchFile, captureGitHead, captureGitIndexIdentity, captureIntegrationTargetState, captureIntegrationSourceProof, integrationPreviewReuse, capturePatchedPathsState, captureRollbackBaseline, changedFileValidationErrorType, changedFilesBetween, changedPathSetEvidence, checkPatchApplies, cleanupWorktree, closeDb, collectIntegrationBatchPatch, collectIntegrationPatch, exactIntegrationFileSnapshot, filterGeneratedWorktreeFiles, gitChangedFileSnapshot, gitChangedFiles, gitIndexPathSnapshot, inspectRepositoryOperationState, integrationContentMismatches, integrationPreviewReceiptError, integrationRecoveryErrorText, isolatedIndexPreservationEvidence, loadProjectAgentPolicy, logEvent, makeIntegrationPreviewReceipt, openLockDb, prepareIntegrationOperation, quarantineIntegrationOperation, recoverIntegrationOperationsWhileLocked, rollbackVerifiedOwnedChanges, runCommand, runValidationGate, simulateIntegrationPatchSnapshot, snapshotIdentitySha256, snapshotMismatches, transitionIntegrationOperation, validateChangedFilesForPlan, writeTemporaryPatchFile });
+const { integratePatchWithoutSerialLock, integrationCleanupTargetStateError, cleanupIntegratedWorktreeWhileLocked, cleanupIntegratedBatchWorktreesWhileLocked, recordChangedFiles, getIntegrationScratchCleanupTestHook, setIntegrationScratchCleanupTestHook } = createIntegrationApplyRuntime({ CONFIG, inspectNativeGitPatch, INTEGRATION_RECOVERY_BLOCKED_ROOTS, abortSignalErrorType: (...args) => abortSignalErrorType(...args), applyPatchFile, captureGitHead, captureGitIndexIdentity, captureIntegrationTargetState, captureIntegrationSourceProof, integrationPreviewReuse, capturePatchedPathsState, captureRollbackBaseline, changedFileValidationErrorType, changedFilesBetween, changedPathSetEvidence, checkPatchApplies, cleanupWorktree, closeDb, collectIntegrationBatchPatch, collectIntegrationPatch, exactIntegrationFileSnapshot, filterGeneratedWorktreeFiles, gitChangedFileSnapshot, gitChangedFiles, gitIndexPathSnapshot, inspectRepositoryOperationState, integrationContentMismatches, integrationPreviewReceiptError, integrationRecoveryErrorText, isolatedIndexPreservationEvidence, loadProjectAgentPolicy, logEvent, makeIntegrationPreviewReceipt, openLockDb, prepareIntegrationOperation, quarantineIntegrationOperation, recoverIntegrationOperationsWhileLocked, rollbackVerifiedOwnedChanges, runCommand, runValidationGate, simulateIntegrationPatchSnapshot, snapshotIdentitySha256, snapshotMismatches, transitionIntegrationOperation, validateChangedFilesForPlan, writeTemporaryPatchFile });
 const { enqueueIntegrationCleanup, cleanupCommittedWorktree, drainDeferredWorktreeCleanup, setDeferredCleanupSchedulingDisabled, deferredWorktreeCleanupRunning } = createIntegrationCleanupRuntime({
   CONFIG, openLockDb, closeDb, assertIntegrationLockOwned, acquireHardLock: (...args) => acquireHardLock(...args),
   releaseHardLock: (...args) => releaseHardLock(...args), startHardLockHeartbeat: (...args) => startHardLockHeartbeat(...args),
@@ -4295,7 +4300,7 @@ registerParallelTool({ providerSlotWaitStorage, providerSlotWaitingJobs, CONFIG,
   prepareDelegationJobs, server, settleIndependentParallelJobs, validateParallelWritePlan,
   verifyParallelLockResults, withProjectRootCache });
 
-const untransformedToolsList = installToolsListAdvertisement(server);
+const untransformedToolsList = installToolsListAdvertisement(server, { runNativeCore: runBridgeNativeCore });
 installToolInputRefusals(server);
 
 async function sha256File(filePath) {
@@ -6209,6 +6214,14 @@ if (!BRIDGE_RUN_AS_MAIN) {
   // First, so a failed integrity check or plugin policy at startup (a rejected top-level
   // await reaches uncaughtException) is in the operations log too.
   installProcessFailureHandlers();
+  let transportInput = process.stdin;
+  if (process.argv[2] === "--rust-mcp-backend-v1") {
+    // Monitor owner EOF during startup while buffering requests for the SDK.
+    transportInput = new PassThrough();
+    process.stdin.once("end", () => process.exit(0));
+    process.stdin.once("error", () => process.exit(1));
+    process.stdin.pipe(transportInput);
+  }
   await verifyReleaseIntegrity();
   await assertExternalRunnerConfig();
   await syncManagedRuntimeAtStartup();
@@ -6230,7 +6243,7 @@ if (!BRIDGE_RUN_AS_MAIN) {
   // Recovery still runs only after the policy passed, as before: it adopts lapsed queue jobs,
   // recovers integrations and schedules the queue, none of which a rejected bridge may do.
   beginBridgeStartupRecovery(() => startupPluginPolicy.then(() => reconcileQueueStateAtStartup()));
-  const transport = new StdioServerTransport();
+  const transport = new StdioServerTransport(transportInput);
   // Protocol.onerror: unparseable frames, failed sends, handler errors the SDK cannot answer.
   server.server.onerror = (error) => {
     logEvent("error", "mcp.protocol_error", { errorType: String(error?.code || error?.name || ""), summary: failureSummary(error?.message || String(error)) });

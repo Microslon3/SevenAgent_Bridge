@@ -71,6 +71,9 @@ test("project setup applies a Codex-only entry in the project and leaves client 
   await mkdir(codex);
   await writeFile(config, prior);
 
+  const rustCore = path.join(project, process.platform === "win32" ? "bridge-core.exe" : "bridge-core");
+  await writeFile(rustCore, "configured helper fixture");
+  dependencies.env.CODEX_OPENCODE_RUST_CORE = rustCore;
   assert.equal(await runSetup(options("--yes", "--skills"), dependencies), 0);
   assert.deepEqual(calls, [["git", "--version"], ["opencode", "--version"], ["codex", "--version"]]);
   const text = await readFile(config, "utf8");
@@ -81,6 +84,7 @@ test("project setup applies a Codex-only entry in the project and leaves client 
   assert.equal(path.basename(opencode.args[0]), "server.js");
   assert.equal(opencode.env.CODEX_HOME, undefined);
   assert.equal(opencode.env.CODEX_OPENCODE_STATE_DIR, stateDir);
+  assert.equal(opencode.env.CODEX_OPENCODE_RUST_CORE, rustCore);
   assert.equal(opencode.env.XDG_CONFIG_HOME, runtime);
   assert.equal(opencode.env.XDG_DATA_HOME, path.join(stateDir, "opencode-data"));
   assert.equal(opencode.env.XDG_STATE_HOME, path.join(stateDir, "opencode-state"));

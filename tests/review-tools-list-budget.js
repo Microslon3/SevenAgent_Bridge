@@ -49,8 +49,15 @@ const registered = I.server._registeredTools;
 const original = await I.untransformedToolsList({ method: "tools/list" }, {});
 const originalTools = new Map(original.tools.map(tool => [tool.name, tool]));
 const client = new Client({ name: "review-tools-list-budget", version: "1.0.0" });
-const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, "server.js")],
-  cwd: ROOT, env: fixtureEnv("stdio"), stderr: "pipe" });
+const nativeOption = process.argv.indexOf("--rust-mcp");
+const native = nativeOption < 0 ? "" : process.argv[nativeOption + 1];
+if (nativeOption >= 0) assert.ok(native && path.isAbsolute(native), "--rust-mcp expects an absolute core path");
+const serverScript = path.join(ROOT, "server.js");
+const transport = new StdioClientTransport({
+  command: native || process.execPath,
+  args: native ? ["--mcp-stdio-v1", process.execPath, serverScript] : [serverScript],
+  cwd: ROOT, env: fixtureEnv("stdio"), stderr: "pipe",
+});
 let stderr = "";
 transport.stderr?.on("data", chunk => { stderr += chunk; });
 const tests = [];

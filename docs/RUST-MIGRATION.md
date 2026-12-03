@@ -214,3 +214,125 @@ creation time, an invalid record, or an incomplete native reply keeps the
 quarantine. Bridge still applies the existing SQLite release transactions.
 Windows installations without the guard and other platforms keep the
 JavaScript verification path.
+
+## 14. OpenCode token usage and tool weights
+
+The optional Bridge core computes token totals and tool weights across
+OpenCode sessions. The MCP server sends normalized step counts, redacted
+tool labels and result lengths over standard input. It applies the reply
+to the existing usage and heaviest-tool fields. Response integrity, model
+evidence and provider error handling continue to use the current event
+inspection code.
+
+Build the helper with `cargo build --locked --release --manifest-path
+native/bridge-core/Cargo.toml`. Set `CODEX_OPENCODE_RUST_CORE` to the
+absolute path to the resulting `bridge-core` binary or `bridge-core.exe`.
+Project setup copies an explicitly supplied path into the managed MCP
+entry. Without a configured helper, or if the helper cannot return valid
+metrics within two seconds, Bridge computes the same fields in JavaScript.
+
+```powershell
+cargo test --locked --manifest-path native/bridge-core/Cargo.toml
+node --test tests/opencode-rust-metrics.test.js
+npm run test:events
+```
+
+## 15. Git patch review and worktree statistics
+
+The Bridge core reads the patch through standard input and returns file
+metadata, the formatted diff stat, and paths whose binary hunks require
+reviewer acknowledgement. Integration preview and worktree summaries use
+that result when the configured core returns a valid response. Bridge
+can also compute those fields through the JavaScript compatibility path.
+
+The Rust parser decodes Git C-quoted paths, counts lines inside hunks,
+and uses JavaScript UTF-16 widths for alignment. The binary gate accepts
+CRLF input. The file metadata parser uses LF headers, matching the existing
+display contract. The preview receipt covers the original patch bytes.
+
+Build the core using the command in section 14 before running the native
+parity and transport checks.
+
+~~~powershell
+node --test tests/git-patch-rust.test.js tests/opencode-rust-metrics.test.js
+~~~
+
+## 16. Admission of validation commands
+
+With the Bridge core configured, validation preparation sends the command
+and operator allowlist to Rust. The core returns the exact argument vector
+or the existing parse or policy refusal. The policy covers interpreter
+options, package-manager subcommands and bounded Git read/check vectors.
+Bridge resolves the admitted executable, verifies its identity and hash,
+and supplies the approved vector to the normal validation runner.
+
+The compatibility implementation serves synchronous self-check planning
+and handles unavailable or invalid native replies. Build the core using
+section 14 to compare the Rust and JavaScript decisions.
+
+~~~powershell
+node --test tests/validation-rust-admission.test.js
+~~~
+
+## 17. Reusing the Bridge core process
+
+A configured Bridge core starts on the first request. The MCP server
+shares the process across OpenCode metrics, Git patch review and validation
+admission. It sends one operation and byte-counted payload over stdin and
+reads one bounded JSON reply from stdout.
+
+While the process handles a request, a concurrent request uses the
+original one-shot command. The one-shot command also supports binaries
+without the resident protocol. Both routes use the same Rust operations
+and a single two-second budget per call. The resident exits when its
+owner closes stdin. The Bridge also retires a resident after 30 seconds
+of inactivity, on cancellation, or after a framing failure.
+
+~~~powershell
+node --test tests/native-core-resident.test.js
+~~~
+
+## 18. Rust MCP stdio entry point
+
+A client can launch the Bridge core with the following arguments:
+
+~~~text
+bridge-core --mcp-stdio-v1 <absolute-node-executable> <absolute-server.js>
+~~~
+
+Use the server environment and integrity pins for the selected checkout.
+The Rust process owns the public stdin/stdout connection. The Bridge tool
+backend handles initialization and tool dispatch. After a successful
+initialization for a known protocol version, Rust answers a parameterless
+ping. Other messages are passed to the backend without re-encoding.
+The entry point accepts request frames up to 10 MiB and response frames
+up to 32 MiB, including the newline delimiter.
+
+Closing the public input closes the backend stream. The backend exits
+when the frontend closes its input pipe, and the frontend enforces a
+two-second shutdown deadline. Client traffic and server notifications
+use the JSON-RPC newline framing described in the
+[MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports).
+
+~~~powershell
+node --test tests/rust-mcp-stdio.test.js
+~~~
+
+## 19. MCP tool catalogue in Rust
+
+Bridge passes the tool list selected by the SDK to the Rust core along
+with the catalogue's editorial rules. Rust compacts the input schemas,
+descriptions and execution metadata for that page. The SDK handles
+pagination and checks tool calls against its registered schemas.
+
+The native MCP entry uses its own executable as the core when
+CODEX_OPENCODE_RUST_CORE is absent. A configured path overrides
+that selection. Bridge probes catalogue support once before using the
+resident connection for that operation. Cores without support continue
+to serve their other operations while Bridge formats the catalogue in
+JavaScript.
+
+~~~powershell
+$core = (Resolve-Path native/bridge-core/target/release/bridge-core.exe).Path
+node bin/verify-isolated.js --node tests/review-tools-list-budget.js --rust-mcp $core
+~~~
