@@ -8,10 +8,11 @@ import { createStateSchema } from "../../lib/state/schema.js";
 // Real lock SQL and path checks, with a minimal schema for the tables they use.
 // Project discovery and quarantine reclamation are external boundaries here;
 // native process races/reclamation remain covered by e2e-concurrency and Day5.
-export function lockFixture() {
+export function lockFixture({ runNativeCore, persistent = Boolean(runNativeCore) } = {}) {
   const parent = realpathSync(tmpdir());
   const root = realpathSync(mkdtempSync(path.join(parent, "pl-")));
-  const db = new DatabaseSync(":memory:");
+  const db = new DatabaseSync(persistent ? path.join(root, "fixture.sqlite") : ":memory:");
+  if (persistent) db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON");
   db.exec(`CREATE TABLE locks (
     normalized_path TEXT NOT NULL, owner_agent TEXT NOT NULL,
     acquisition_origin TEXT NOT NULL DEFAULT 'legacy', run_id TEXT NOT NULL,
@@ -39,6 +40,8 @@ export function lockFixture() {
       DEFAULT_LOCK_TTL_MS: 60_000, MAX_LOCK_TTL_MS: 86_400_000,
       PARALLEL_LOCK_TYPES: new Set(["read", "write", "serial_integration"]),
       INTEGRATION_RECOVERY_BLOCKED_ROOTS: blocked,
+      runNativeCore,
+      INTEGRATION_RESOLVED_STATUSES: ["committed", "rolled_back", "recovered_noop", "recovered_verified", "resolved_by_operator"],
       INTEGRATION_RESOLVED_SQL: "'committed', 'rolled_back', 'recovered_noop', 'recovered_verified', 'resolved_by_operator'",
       ensureTableColumn: schema.ensureTableColumn,
       openLockDb: async () => {

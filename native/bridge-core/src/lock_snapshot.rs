@@ -5,7 +5,7 @@ use std::{fs, io, path::PathBuf, time::Duration};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+pub(crate) const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize)]
@@ -17,16 +17,16 @@ pub struct LockSnapshotRequest {
 
 #[derive(Serialize)]
 pub struct LockRow {
-    normalized_path: String,
-    owner_agent: String,
-    acquisition_origin: Option<String>,
-    run_id: String,
-    lock_mode: String,
-    expires_at: i64,
-    created_at: i64,
-    cwd: Option<String>,
-    task: Option<String>,
-    edits_checkout: Option<i64>,
+    pub(crate) normalized_path: String,
+    pub(crate) owner_agent: String,
+    pub(crate) acquisition_origin: Option<String>,
+    pub(crate) run_id: String,
+    pub(crate) lock_mode: String,
+    pub(crate) expires_at: i64,
+    pub(crate) created_at: i64,
+    pub(crate) cwd: Option<String>,
+    pub(crate) task: Option<String>,
+    pub(crate) edits_checkout: Option<i64>,
 }
 
 /// Sweep expired locks and load the remaining rows from an existing Bridge database.
@@ -37,16 +37,24 @@ pub struct LockRow {
 pub fn lock_snapshot(
     request: LockSnapshotRequest,
 ) -> Result<Vec<LockRow>, Box<dyn std::error::Error>> {
-    if !request.database.is_absolute()
-        || !fs::symlink_metadata(&request.database)?.is_file()
-        || !(0..=MAX_SAFE_INTEGER).contains(&request.now_ms)
+    let mut db = open_registry(&request.database, request.now_ms)?;
+    Ok(sweep_and_snapshot(&mut db, request.now_ms)?)
+}
+
+pub(crate) fn open_registry(
+    database: &std::path::Path,
+    now_ms: i64,
+) -> Result<Connection, Box<dyn std::error::Error>> {
+    if !database.is_absolute()
+        || !fs::symlink_metadata(database)?.is_file()
+        || !(0..=MAX_SAFE_INTEGER).contains(&now_ms)
     {
         return Err(
-            io::Error::new(io::ErrorKind::InvalidInput, "invalid lock snapshot input").into(),
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid lock registry input").into(),
         );
     }
-    let mut db = Connection::open_with_flags(
-        &request.database,
+    let db = Connection::open_with_flags(
+        database,
         OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -55,21 +63,27 @@ pub fn lock_snapshot(
     db.pragma_update(None, "foreign_keys", true)?;
     db.pragma_update(None, "synchronous", "FULL")?;
     db.pragma_update(None, "secure_delete", true)?;
-
-    Ok(sweep_and_snapshot(&mut db, request.now_ms)?)
+    Ok(db)
 }
 
 fn sweep_and_snapshot(db: &mut Connection, now_ms: i64) -> rusqlite::Result<Vec<LockRow>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    expire_locks(&tx, now_ms)?;
+    let rows = active_rows(&tx, now_ms)?;
+    tx.commit()?;
+    Ok(rows)
+}
+
+pub(crate) fn expire_locks(db: &Connection, now_ms: i64) -> rusqlite::Result<()> {
     let expired = {
-        let mut query = tx.prepare("SELECT DISTINCT run_id FROM locks WHERE expires_at <= ?1")?;
+        let mut query = db.prepare("SELECT DISTINCT run_id FROM locks WHERE expires_at <= ?1")?;
         let ids = query.query_map([now_ms], |row| row.get::<_, String>(0))?;
         ids.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    tx.execute("DELETE FROM locks WHERE expires_at <= ?1", [now_ms])?;
+    db.execute("DELETE FROM locks WHERE expires_at <= ?1", [now_ms])?;
 
     if expired.iter().any(|id| !id.is_empty())
-        && tx
+        && db
             .query_row(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'queue_job_locks'",
                 [],
@@ -78,7 +92,7 @@ fn sweep_and_snapshot(db: &mut Connection, now_ms: i64) -> rusqlite::Result<Vec<
             .optional()?
             .is_some()
     {
-        let mut sweep = tx.prepare(
+        let mut sweep = db.prepare(
             "DELETE FROM queue_job_locks WHERE lock_id = ?1
                AND NOT EXISTS (SELECT 1 FROM locks WHERE locks.run_id = queue_job_locks.lock_id)",
         )?;
@@ -88,7 +102,7 @@ fn sweep_and_snapshot(db: &mut Connection, now_ms: i64) -> rusqlite::Result<Vec<
     }
 
     {
-        let mut mark_expired = tx.prepare(
+        let mut mark_expired = db.prepare(
             "UPDATE runs
                SET status = 'expired', finished_at = COALESCE(finished_at, ?1)
                WHERE run_id = ?2 AND status = 'running'
@@ -99,37 +113,36 @@ fn sweep_and_snapshot(db: &mut Connection, now_ms: i64) -> rusqlite::Result<Vec<
         }
     }
 
-    let rows = {
-        let mut query = tx.prepare(
-            "SELECT normalized_path, owner_agent, acquisition_origin, run_id, lock_mode,
+    Ok(())
+}
+
+pub(crate) fn active_rows(db: &Connection, now_ms: i64) -> rusqlite::Result<Vec<LockRow>> {
+    let mut query = db.prepare(
+        "SELECT normalized_path, owner_agent, acquisition_origin, run_id, lock_mode,
                     expires_at, created_at, cwd, task, edits_checkout
              FROM locks WHERE expires_at > ?1 ORDER BY created_at, run_id, normalized_path",
-        )?;
-        let mapped = query.query_map([now_ms], |row| {
-            let expires_at = safe_integer(row.get(5)?, 5)?;
-            let created_at = safe_integer(row.get(6)?, 6)?;
-            let edits_checkout = row
-                .get::<_, Option<i64>>(9)?
-                .map(|number| safe_integer(number, 9))
-                .transpose()?;
-            Ok(LockRow {
-                normalized_path: row.get(0)?,
-                owner_agent: row.get(1)?,
-                acquisition_origin: row.get(2)?,
-                run_id: row.get(3)?,
-                lock_mode: row.get(4)?,
-                expires_at,
-                created_at,
-                cwd: row.get(7)?,
-                task: row.get(8)?,
-                edits_checkout,
-            })
-        })?;
-        mapped.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-
-    tx.commit()?;
-    Ok(rows)
+    )?;
+    let mapped = query.query_map([now_ms], |row| {
+        let expires_at = safe_integer(row.get(5)?, 5)?;
+        let created_at = safe_integer(row.get(6)?, 6)?;
+        let edits_checkout = row
+            .get::<_, Option<i64>>(9)?
+            .map(|number| safe_integer(number, 9))
+            .transpose()?;
+        Ok(LockRow {
+            normalized_path: row.get(0)?,
+            owner_agent: row.get(1)?,
+            acquisition_origin: row.get(2)?,
+            run_id: row.get(3)?,
+            lock_mode: row.get(4)?,
+            expires_at,
+            created_at,
+            cwd: row.get(7)?,
+            task: row.get(8)?,
+            edits_checkout,
+        })
+    })?;
+    mapped.collect()
 }
 
 fn safe_integer(number: i64, column: usize) -> rusqlite::Result<i64> {

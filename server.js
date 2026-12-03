@@ -3034,6 +3034,7 @@ const { lockPaths, conflictsWithActiveLock, makeLockId, makeLockToken, lockTable
   PARALLEL_LOCK_TYPES,
   INTEGRATION_RECOVERY_BLOCKED_ROOTS,
   INTEGRATION_RESOLVED_SQL,
+  INTEGRATION_RESOLVED_STATUSES,
   ensureTableColumn,
   openLockDb,
   closeDb,
