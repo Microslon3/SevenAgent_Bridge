@@ -82,7 +82,8 @@ export function lockFixture({ runNativeCore, persistent = Boolean(runNativeCore)
       if (path.dirname(root) !== parent || !path.basename(root).startsWith("pl-") || realpathSync(root) !== root) {
         throw new Error("Lock fixture cleanup refused an unexpected root.");
       }
-      rmSync(root, { recursive: true, force: true });
+      // Windows can retain a transient handle after the last SQLite connection closes.
+      rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
     },
   };
 }
