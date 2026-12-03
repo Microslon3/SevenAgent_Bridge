@@ -273,3 +273,21 @@ section 14 to compare the Rust and JavaScript decisions.
 ~~~powershell
 node --test tests/validation-rust-admission.test.js
 ~~~
+
+## 17. Reusing the Bridge core process
+
+A configured Bridge core starts on the first request. The MCP server
+shares the process across OpenCode metrics, Git patch review and validation
+admission. It sends one operation and byte-counted payload over stdin and
+reads one bounded JSON reply from stdout.
+
+While the process handles a request, a concurrent request uses the
+original one-shot command. The one-shot command also supports binaries
+without the resident protocol. Both routes use the same Rust operations
+and a single two-second budget per call. The resident exits when its
+owner closes stdin. The Bridge also retires a resident after 30 seconds
+of inactivity, on cancellation, or after a framing failure.
+
+~~~powershell
+node --test tests/native-core-resident.test.js
+~~~

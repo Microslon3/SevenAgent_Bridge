@@ -1799,8 +1799,11 @@ const { runCommand, runSpawnCommand } = createCommandRuntime({
 
 
 
+const runBridgeNativeCore = createNativeCoreRunner({ runCommand, reuseProcess: true });
+
 const { validationCommandTrustError, validationPathValue, resolveWindowsNodeShim, resolveValidationExecutable, prepareValidationCommand, VALIDATION_PREFLIGHT_FIX, validationCommandPreflightError, runValidationProcess, runValidationGate } = createValidationRuntime({
   CONFIG,
+  runNativeCore: runBridgeNativeCore,
   buildValidationEnv,
   sha256File,
   runCommand,
@@ -2570,6 +2573,7 @@ const {
   detectsOpenCodeApiError,
 } = createOpenCodeEventRuntime({
   CONFIG,
+  runNativeCore: runBridgeNativeCore,
   runCommand,
 });
 
@@ -2978,7 +2982,7 @@ function truncateResultText(value, limit = CONFIG.queueResultMaxChars) {
   return truncateStoredResultText(value, limit);
 }
 
-const inspectNativeGitPatch = createNativeGitPatchInspector(createNativeCoreRunner({ runCommand }));
+const inspectNativeGitPatch = createNativeGitPatchInspector(runBridgeNativeCore);
 
 const { attachRetainedWorktree, claimRetainedWorktree, releaseRetainedWorktreeClaim, recoverStaleWorktreeClaims, worktreeArtifactStatus, isBridgeGeneratedWorktree, generatedWorktreeRootForCwd, filterGeneratedWorktreeFiles, resolveWorktreeRoot, shouldUseWorktree, makeWorktreeBranchName, inspectSourceCheckpointState, dirtyCheckpointDetails, reconcileWorktreeArtifactRegistry, reserveWorktreeArtifact, markWorktreeArtifactState, releaseFailedWorktreeReservation, measureRetainedWorktreeBytes, updateRetainedWorktreeMeasurement, createWorktreeForJob, collectWorktreeDiff, cleanupWorktree, cleanupWorktreeUntimed, formatWorktreeSummary, RETAINED_WORKTREE_STATUSES, worktreeTestHooks } = createWorktreeRuntime({
   CONFIG,

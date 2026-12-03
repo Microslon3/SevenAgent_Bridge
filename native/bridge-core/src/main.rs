@@ -2,24 +2,77 @@
 
 #![forbid(unsafe_code)]
 
-use serde::Serialize;
+mod resident;
+
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-const MAX_INPUT_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 type OperationError = Box<dyn std::error::Error>;
+
+#[derive(Clone, Copy)]
+enum Operation {
+    OpenCodeMetrics,
+    GitPatch,
+    ValidationAdmission,
+}
+
+impl Operation {
+    fn from_flag(flag: &str) -> Option<Self> {
+        match flag {
+            "--opencode-metrics-v1" => Some(Self::OpenCodeMetrics),
+            "--git-patch-v1" => Some(Self::GitPatch),
+            "--validation-admission-v1" => Some(Self::ValidationAdmission),
+            _ => None,
+        }
+    }
+
+    fn from_opcode(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::OpenCodeMetrics),
+            2 => Some(Self::GitPatch),
+            3 => Some(Self::ValidationAdmission),
+            _ => None,
+        }
+    }
+
+    fn write(self, input: &[u8], output: impl Write) -> Result<(), OperationError> {
+        match self {
+            Self::OpenCodeMetrics => {
+                let events = serde_json::from_slice(input)?;
+                let metrics = bridge_core::open_code_metrics(events).ok_or("metrics overflow")?;
+                serde_json::to_writer(output, &metrics)?;
+            }
+            Self::GitPatch => {
+                let patch = std::str::from_utf8(input)?;
+                let analysis =
+                    bridge_core::git_patch::analyze_git_patch(patch).ok_or("stat exceeds limit")?;
+                serde_json::to_writer(output, &analysis)?;
+            }
+            Self::ValidationAdmission => {
+                let request = serde_json::from_slice(input)?;
+                let admission = bridge_core::validation_command::admit_validation_command(request);
+                serde_json::to_writer(output, &admission)?;
+            }
+        }
+        Ok(())
+    }
+}
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let operation = match args.as_slice() {
-        [operation] => operation.to_str(),
-        _ => None,
+    let [flag] = args.as_slice() else {
+        return ExitCode::from(2);
     };
-    let result = match operation {
-        Some("--opencode-metrics-v1") => write_metrics(),
-        Some("--git-patch-v1") => write_git_patch(),
-        Some("--validation-admission-v1") => write_validation_admission(),
-        _ => return ExitCode::from(2),
+    let Some(flag) = flag.to_str() else {
+        return ExitCode::from(2);
+    };
+    let result = if flag == "--serve-v1" {
+        resident::serve(io::stdin().lock(), io::stdout().lock())
+    } else if let Some(operation) = Operation::from_flag(flag) {
+        run_once(operation)
+    } else {
+        return ExitCode::from(2);
     };
     if result.is_err() {
         // Keep sensitive input-derived values off both streams after a failed operation.
@@ -28,42 +81,18 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn read_input() -> Result<Vec<u8>, OperationError> {
+fn run_once(operation: Operation) -> Result<(), OperationError> {
     let mut input = Vec::new();
     io::stdin()
         .lock()
-        .take(MAX_INPUT_BYTES + 1)
+        .take((MAX_INPUT_BYTES + 1) as u64)
         .read_to_end(&mut input)?;
-    if input.len() as u64 > MAX_INPUT_BYTES {
+    if input.len() > MAX_INPUT_BYTES {
         return Err("input exceeds the byte limit".into());
     }
-    Ok(input)
-}
-
-fn write_json(result: impl Serialize) -> Result<(), OperationError> {
-    let mut stdout = io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &result)?;
-    stdout.write_all(b"\n")?;
-    stdout.flush()?;
+    let mut output = io::stdout().lock();
+    operation.write(&input, &mut output)?;
+    output.write_all(b"\n")?;
+    output.flush()?;
     Ok(())
-}
-
-fn write_metrics() -> Result<(), OperationError> {
-    let events = serde_json::from_slice(&read_input()?)?;
-    let metrics = bridge_core::open_code_metrics(events).ok_or("metrics overflow")?;
-    write_json(metrics)
-}
-
-fn write_git_patch() -> Result<(), OperationError> {
-    let input = read_input()?;
-    let patch = std::str::from_utf8(&input)?;
-    let analysis = bridge_core::git_patch::analyze_git_patch(patch).ok_or("stat exceeds limit")?;
-    write_json(analysis)
-}
-
-fn write_validation_admission() -> Result<(), OperationError> {
-    let request = serde_json::from_slice(&read_input()?)?;
-    write_json(bridge_core::validation_command::admit_validation_command(
-        request,
-    ))
 }
