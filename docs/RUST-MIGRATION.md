@@ -358,3 +358,27 @@ cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
 node --test tests/lock-snapshot-rust.test.js tests/native-core-resident.test.js
 node bin/verify-isolated.js --node tests/property-locks.js
 ~~~
+
+## 21. SQLite lock acquisition, renewal and release in Rust
+
+A configured Bridge core can acquire, renew and release locks through
+--lock-mutation-v1. The Node runtime validates paths, bootstraps the
+SQLite schema, generates lock IDs and tokens, and owns heartbeat timers.
+Rust receives token and task digests for persistence. The acquire
+transaction checks the integration journal, path conflicts and queue
+ownership before committing the run, its locks and its queue association.
+Release checks the token and keeps the association until the last path
+has been released. Renewal checks the complete owned scope and preserves
+quarantines. An incomplete native renewal rolls back.
+
+The JavaScript compatibility path remains available to an older core
+and to registries with paths that require legacy normalization. When a
+native acquire reply is lost, Bridge checks for the committed lock using
+the generated token digest. If it cannot confirm the lock, it fences its
+run ID against a late insert.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/lock-mutation-rust.test.js tests/lock-snapshot-rust.test.js tests/native-core-resident.test.js
+node bin/verify-isolated.js --node tests/property-locks.js
+~~~
