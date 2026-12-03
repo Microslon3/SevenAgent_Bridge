@@ -22,6 +22,7 @@ enum Operation {
     LockMutation,
     QueueOwnership,
     QueueHeartbeat,
+    QueueRecovery,
 }
 
 impl Operation {
@@ -35,6 +36,7 @@ impl Operation {
             "--lock-mutation-v1" => Some(Self::LockMutation),
             "--queue-ownership-v1" => Some(Self::QueueOwnership),
             "--queue-heartbeat-v1" => Some(Self::QueueHeartbeat),
+            "--queue-recovery-v1" => Some(Self::QueueRecovery),
             _ => None,
         }
     }
@@ -49,6 +51,7 @@ impl Operation {
             6 => Some(Self::LockMutation),
             9 => Some(Self::QueueOwnership),
             10 => Some(Self::QueueHeartbeat),
+            11 => Some(Self::QueueRecovery),
             _ => None,
         }
     }
@@ -88,6 +91,11 @@ impl Operation {
                 let request = serde_json::from_slice(input)?;
                 let rows = bridge_core::lock_snapshot::lock_snapshot(request)?;
                 serde_json::to_writer(output, &rows)?;
+            }
+            Self::QueueRecovery => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::queue_recovery::recover_queue(request)?;
+                serde_json::to_writer(output, &outcome)?;
             }
             Self::QueueHeartbeat => {
                 let request = serde_json::from_slice(input)?;

@@ -419,3 +419,25 @@ heartbeat transaction.
 node --test tests/queue-heartbeat-rust.test.js tests/queue-ownership-rust.test.js
 node bin/verify-isolated.js --node tests/review-batch-race.js
 ~~~
+
+## 24. SQLite queue recovery in Rust
+
+The queue timer, startup recovery and confirmed queue recovery tool use
+`--queue-recovery-v1` when a compatible core is configured. The host
+prepares candidate summaries using the existing clock, PID and
+redaction rules. Rust checks the observed owner, revision, lease and
+legacy sealing state before writing a terminal outcome. The same
+transaction updates the parent pipeline and its siblings, removes
+ordinary locks for the recovered job's generation and records its
+acknowledgement. Quarantined paths keep their lock associations.
+
+The host consumes that acknowledgement before logging the result or
+scheduling a retry. If the operation is unavailable, the host revokes
+its authorization and recomputes from SQLite in the compatibility
+transaction. Read-only inspection runs without a recovery request.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/queue-recovery-rust.test.js
+node bin/verify-isolated.js --node tests/review-flex-resume.js
+~~~
