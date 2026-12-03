@@ -1,14 +1,15 @@
 //! Durable operation acknowledgements for queue claims and watchdog renewal.
 
-use std::{
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::path::PathBuf;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::lock_snapshot::{MAX_SAFE_INTEGER, open_registry};
+use crate::{
+    lock_snapshot::MAX_SAFE_INTEGER,
+    queue_lease_sql::{QueueLease, renew},
+    queue_transaction::apply,
+};
 
 /// One versioned queue transition requested on the caller's validated SQLite database.
 #[derive(Deserialize)]
@@ -86,48 +87,36 @@ pub enum QueueOwnership {
 pub fn apply_queue_ownership(
     request: QueueOwnershipRequest,
 ) -> Result<QueueOwnership, Box<dyn std::error::Error>> {
-    let mut db = open_registry(&request.database, i64::try_from(now_ms()?)?)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let ticket = tx
-        .query_row(
-            "SELECT deadline_ms, result_json FROM queue_native_operations WHERE attempt_id = ?1",
-            [&request.attempt_id],
-            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Option<String>>(1)?)),
-        )
-        .optional()?;
-    let Some((deadline, existing)) = ticket else {
-        return Ok(QueueOwnership::Unavailable);
-    };
-    if let Some(existing) = existing {
-        return Ok(serde_json::from_str(&existing)?);
-    }
-    if now_ms()? >= deadline {
-        return Ok(QueueOwnership::Unavailable);
-    }
-    let outcome = match &request.operation {
-        Operation::Claim {
-            revision,
-            process_id,
-            started_at,
-            summary,
-        } => claim(&tx, &request, *revision, *process_id, started_at, summary)?,
-        Operation::Renew { wait_info } => renew(&tx, &request, wait_info.as_deref())?,
-    };
-    if now_ms()? >= deadline {
-        return Ok(QueueOwnership::Unavailable);
-    }
-    tx.execute(
-        "UPDATE queue_native_operations SET result_json = ?1 WHERE attempt_id = ?2",
-        params![serde_json::to_string(&outcome)?, request.attempt_id],
-    )?;
-    tx.commit()?;
-    Ok(outcome)
-}
-
-fn now_ms() -> Result<u64, Box<dyn std::error::Error>> {
-    Ok(u64::try_from(
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
-    )?)
+    apply(
+        &request.database,
+        &request.attempt_id,
+        QueueOwnership::Unavailable,
+        |db| {
+            let outcome = match &request.operation {
+                Operation::Claim {
+                    revision,
+                    process_id,
+                    started_at,
+                    summary,
+                } => claim(db, &request, *revision, *process_id, started_at, summary)?,
+                Operation::Renew { wait_info } => {
+                    let lease = QueueLease {
+                        heartbeat_at: &request.heartbeat_at,
+                        expires_at: &request.expires_at,
+                        job_id: &request.job_id,
+                        instance_id: &request.instance_id,
+                        generation: &request.generation,
+                    };
+                    if renew(db, &lease, wait_info.as_deref())? {
+                        QueueOwnership::Renewed
+                    } else {
+                        QueueOwnership::NotRenewed
+                    }
+                }
+            };
+            Ok(outcome)
+        },
+    )
 }
 
 #[derive(Default)]
@@ -283,31 +272,4 @@ fn cancel_orphan(
         parent_id: parent_id.into(),
         parent_status: parent_status.into(),
     })
-}
-
-fn renew(
-    db: &Connection,
-    req: &QueueOwnershipRequest,
-    wait_info: Option<&str>,
-) -> rusqlite::Result<QueueOwnership> {
-    let changed = db.execute(
-        "UPDATE opencode_jobs
-         SET heartbeat_at = ?1, lease_expires_at = ?2, updated_at = ?1, revision = revision + 1,
-             record_json = CASE WHEN ?3 IS NOT NULL AND json_valid(record_json)
-                 THEN json_set(record_json, '$.providerWaitInfo', json(?3)) ELSE record_json END
-         WHERE job_id = ?4 AND owner_instance_id = ?5 AND owner_generation = ?6
-           AND lease_expires_at > ?1 AND (heartbeat_at IS NULL OR heartbeat_at <= ?1)
-           AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')
-           AND status IN ('held', 'pending', 'planned', 'blocked', 'running', 'validating', 'reviewing', 'testing')
-           AND (cancellation_requested_at IS NULL OR cancellation_requested_at = '')
-           AND EXISTS (SELECT 1 FROM bridge_instances
-                        WHERE instance_id = opencode_jobs.owner_instance_id AND lease_expires_at > ?1
-                          AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-        params![req.heartbeat_at, req.expires_at, wait_info, req.job_id, req.instance_id, req.generation],
-    )?;
-    if changed == 1 {
-        Ok(QueueOwnership::Renewed)
-    } else {
-        Ok(QueueOwnership::NotRenewed)
-    }
 }

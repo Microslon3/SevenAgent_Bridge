@@ -483,7 +483,7 @@ test("B-158: a pending job cancelled by another process is released at info leve
   } finally {
     closeDb(db);
   }
-  heartbeatKnownQueueState();
+  await heartbeatKnownQueueState();
   assert.equal(record.queueOwnershipLost, true, "the local record stops renewing");
   assert.equal(record.cancellationRequested, true);
   const released = opsLogRecords().filter((item) => item.event === "queue.ownership_released" && item.jobId === jobId);
@@ -506,7 +506,7 @@ test("B-158: a row taken by another owner while still active is a real ownership
   } finally {
     closeDb(db);
   }
-  heartbeatKnownQueueState();
+  await heartbeatKnownQueueState();
   assert.equal(record.queueOwnershipLost, true);
   const lost = opsLogRecords().filter((item) => item.event === "queue.ownership_lost" && item.jobId === jobId);
   assert.equal(lost.length, 1, "a foreign owner on an active row is still a loss");

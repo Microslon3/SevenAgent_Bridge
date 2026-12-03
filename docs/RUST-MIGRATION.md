@@ -394,10 +394,28 @@ the job and instance leases.
 The caller supplies a short-lived SQLite authorization. Rust stores the
 acknowledgement in the same commit as the queue update. The caller
 consumes that acknowledgement or revokes the outstanding authorization
-before the compatibility path can write. The Node heartbeat still
-renews jobs and pipelines in its shared batch transaction.
+before the compatibility path can write. The scheduled batch is
+described in section 23.
 
 ~~~powershell
 node --test tests/queue-ownership-rust.test.js
 node bin/verify-isolated.js --node tests/property-queue-leases.js
+~~~
+
+## 23. SQLite lease heartbeat batches in Rust
+
+The timer sends one `--queue-heartbeat-v1` request per database when a
+compatible core is configured. Rust renews the instance, its queue jobs
+and its pipeline leases in one transaction. Reacquisition of a lapsed
+pre-execution job still requires its owner generation and revision.
+Memory-mode work renews only the process lease.
+
+The host coalesces overlapping ticks, consumes the durable batch receipt,
+and reads current SQLite metadata before updating the in-memory records
+and delivering cancellations. Stale-record recovery still runs after the
+heartbeat transaction.
+
+~~~powershell
+node --test tests/queue-heartbeat-rust.test.js tests/queue-ownership-rust.test.js
+node bin/verify-isolated.js --node tests/review-batch-race.js
 ~~~
