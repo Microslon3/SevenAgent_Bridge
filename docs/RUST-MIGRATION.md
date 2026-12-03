@@ -214,3 +214,25 @@ creation time, an invalid record, or an incomplete native reply keeps the
 quarantine. Bridge still applies the existing SQLite release transactions.
 Windows installations without the guard and other platforms keep the
 JavaScript verification path.
+
+## 14. OpenCode token usage and tool weights
+
+The optional Bridge core computes token totals and tool weights across
+OpenCode sessions. The MCP server sends normalized step counts, redacted
+tool labels and result lengths over standard input. It applies the reply
+to the existing usage and heaviest-tool fields. Response integrity, model
+evidence and provider error handling continue to use the current event
+inspection code.
+
+Build the helper with `cargo build --locked --release --manifest-path
+native/bridge-core/Cargo.toml`. Set `CODEX_OPENCODE_RUST_CORE` to the
+absolute path to the resulting `bridge-core` binary or `bridge-core.exe`.
+Project setup copies an explicitly supplied path into the managed MCP
+entry. Without a configured helper, or if the helper cannot return valid
+metrics within two seconds, Bridge computes the same fields in JavaScript.
+
+```powershell
+cargo test --locked --manifest-path native/bridge-core/Cargo.toml
+node --test tests/opencode-rust-metrics.test.js
+npm run test:events
+```

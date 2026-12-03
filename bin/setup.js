@@ -381,6 +381,14 @@ async function runSetup(options, dependencies = {}) {
     await assertNoLinkedComponents(windowsProcessGuard);
     if (!(await stat(windowsProcessGuard)).isFile()) throw new Error("The Windows process guard must be a regular file.");
   }
+  const rustCore = String(baseEnv.CODEX_OPENCODE_RUST_CORE || "").trim();
+  if (rustCore) {
+    if (!(process.platform === "win32" ? isFullyQualifiedWindowsExe(rustCore) : path.isAbsolute(rustCore))) {
+      throw new Error("CODEX_OPENCODE_RUST_CORE requires a fully qualified executable path.");
+    }
+    await assertNoLinkedComponents(rustCore);
+    if (!(await stat(rustCore)).isFile()) throw new Error("The Rust core must be a regular file.");
+  }
   if (projectMode) {
     await assertNoLinkedComponents(options.projectDir);
     const project = await stat(options.projectDir).catch(error => { if (error.code === "ENOENT" || error.code === "ENOTDIR") return null; throw error; });
@@ -426,6 +434,7 @@ async function runSetup(options, dependencies = {}) {
   const libSha256 = await repinnableLibSha256(path.join(ROOT, "server.js"));
   const bridgeEnv = {
     ...(windowsProcessGuard ? { CODEX_OPENCODE_WINDOWS_PROCESS_GUARD: windowsProcessGuard } : {}),
+    ...(rustCore ? { CODEX_OPENCODE_RUST_CORE: rustCore } : {}),
     ...(checked.commands?.openCodeMajor === "2" ? { CODEX_OPENCODE_CLI_MAJOR: "2" } : {}),
     ...(checked.commands?.opencode?.command && path.isAbsolute(checked.commands.opencode.command)
       && !checked.commands.opencode.args?.length ? { CODEX_OPENCODE_EXECUTABLE: checked.commands.opencode.command } : {}),
