@@ -336,3 +336,25 @@ JavaScript.
 $core = (Resolve-Path native/bridge-core/target/release/bridge-core.exe).Path
 node bin/verify-isolated.js --node tests/review-tools-list-budget.js --rust-mcp $core
 ~~~
+
+## 20. SQLite lock snapshots in Rust
+
+For a configured Bridge core, the lock registry delegates the sweep and
+snapshot used by list_agent_locks to --lock-snapshot-v1. The Node runtime
+resolves the project database and applies its schema migrations first.
+The core opens that database with rusqlite and uses one SQLite transaction
+to remove expired rows, retire runs that lost their last lock, remove
+their queue associations and return the surviving locks in display order.
+A quarantined lock keeps its no-expiry marker and its queue association.
+The response omits lock tokens.
+
+Bridge uses its existing SQLite path when the configured core cannot
+supply a valid snapshot. Callers with an existing Node transaction also
+use the local SQLite connection. The lock acquisition and renewal
+operations still run in Node.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/lock-snapshot-rust.test.js tests/native-core-resident.test.js
+node bin/verify-isolated.js --node tests/property-locks.js
+~~~
