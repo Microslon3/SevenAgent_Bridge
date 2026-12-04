@@ -229,8 +229,10 @@ configuration uses the local gateway before submitting the task.
 
 The gateway verifies the model in the request body and uses TLS certificate and
 hostname verification. It stops on every HTTP redirect, including same-origin
-redirects. Bridge logs the approved origin and the transport outcome without
-recording credentials, request bodies, URL paths or redirect destinations.
+redirects. The operations log records `provider.route_attested` before the task
+starts and `provider.route_transport` after execution. These events contain the
+approved origin and request counts. Credentials, request bodies, URL paths and
+redirect destinations stay out of these events.
 
 This mode currently serves OpenCode 1.18.32 read jobs with concrete `scope.read`
 files, including queued jobs. Other execution routes refuse payload dispatch

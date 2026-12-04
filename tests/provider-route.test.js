@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { test } from "node:test";
+import { createLoggingRuntime } from "../lib/logging.js";
 import { createOpenCodeRunRuntime } from "../lib/opencode-run.js";
 import { ROUTE_ADAPTER, ROUTE_PROVIDER_ID, attestProviderRoute, bindProviderRoutePolicy, parseProviderRoutes, startProviderRouteGateway, verifyProviderRouteWorkerConfig } from "../lib/provider-route.js";
 
@@ -183,6 +187,22 @@ test("transport forwards only approved requests and stops after a redirect", asy
   assert.equal((await post()).status, 403);
   assert.equal(forwarded.length, 2);
   assert.deepEqual(gateway.evidence(), { ...approved, sent: 2, accepted: 1, blocked: "provider_route_redirect_blocked" });
+});
+
+test("the default operations log preserves route admission and transport as separate events", async t => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "bridge-route-log-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { logEvent } = createLoggingRuntime({ CONFIG: { logLevel: "warn" }, effectiveBridgeStateDirectory: () => root });
+  logEvent("info", "provider.route_attested", { ...approved, sent: 0, accepted: 0 });
+  logEvent("info", "provider.route_transport", { ...approved, sent: 1, accepted: 1 });
+  const directory = path.join(root, "logs");
+  const entries = [];
+  for (const file of (await readdir(directory)).sort()) {
+    entries.push(...(await readFile(path.join(directory, file), "utf8")).trim().split(/\r?\n/).map(line => JSON.parse(line)));
+  }
+  assert.deepEqual(entries.map(({ event, origin, sent, accepted }) => [event, origin, sent, accepted]), [
+    ["provider.route_attested", approved.origin, 0, 0], ["provider.route_transport", approved.origin, 1, 1],
+  ]);
 });
 
 
