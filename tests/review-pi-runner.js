@@ -193,7 +193,9 @@ test("Pi successful bridge writer uses a worktree, scope validation, usage, and 
   assert.match(text, /REPORT: Pi fixture done/);
   assert.match(text, /Token usage: steps=1 input=100 output=20 reasoning=0 cache_read=5 cache_write=2/);
   assert.match(text, /Runtime model verification: verified/);
-  const [record] = records();
+  const launched = records();
+  assert.equal(launched.length, 1);
+  const [record] = launched;
   assert.notEqual(path.resolve(record.cwd), path.resolve(repo));
   assert.equal(readFileSync(path.join(repo, "src/a.txt"), "utf8"), "a\n");
   assert.equal(record.args[record.args.indexOf("--provider") + 1], "openai");
@@ -216,10 +218,18 @@ test("Pi out-of-scope edits are rejected by existing changed-file checks", async
 });
 test("Pi unverifiable target fails before the payload and releases its lease", async () => {
   clearRecords(); control({});
+  const runs = path.join(fixture.stateDir, "runs");
+  const sidecarsBefore = existsSync(runs) ? readdirSync(runs).sort() : [];
   const result = await run({ targetCwd: path.join(scratch, "missing-target") });
   assert.equal(result.errorType, "external_runner_guard_unverifiable");
+  assert.equal(result.agentNeverStarted, true);
+  assert.equal(result.targetCheckoutGuard?.stage, "preflight");
+  assert.equal(result.targetCheckoutGuard?.workerStarted, false);
+  assert.equal(result.runnerSidecarDir, undefined);
+  assert.deepEqual(readdirSync(runs).sort(), sidecarsBefore);
   assert.equal(records().length, 0);
   await assertNoProviderLeases();
+  assert.ok(!(await internals.providerCapacitySnapshot()).cooldowns.some(item => /:pi(?:\/|$)/.test(item.providerKey)));
 });
 test("Pi resource and preload environment overrides are stripped even when allowlisted", () => {
   const env = internals.buildRunnerEnv("pi", { PATH: process.env.PATH, PI_PACKAGE_DIR: "fixture-path", NODE_OPTIONS: "--require=fixture",

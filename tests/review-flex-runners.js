@@ -558,7 +558,9 @@ test("Antigravity runner profiles select separate API keys, quota slots and dura
   assert.ok(jobId, receipt);
   assert.ok(await fixture.waitFor(async () => fixture.terminal((await fixture.durable(jobId))?.status), 45000),
     `Antigravity fixture did not finish: ${(await fixture.durable(jobId))?.status || "missing"}`);
-  const record = records("agy")[0];
+  const launched = records("agy");
+  assert.equal(launched.length, 1);
+  const [record] = launched;
   assert.match(record.workerContext, /AGY fixture workflow instructions/);
   assert.deepEqual(record.args.slice(0, 2), ["--input-format", "stream-json"]);
   assert.match(record.stdinText, /Do not commit/);
@@ -984,6 +986,8 @@ test("B-141: a path a bridge integration wrote during the run is not held agains
 test("AGY refuses an unavailable target baseline before spawning the payload", async () => {
   clearRecords();
   writeControl({});
+  const runs = nodePath.join(fixture.stateDir, "runs");
+  const sidecarsBefore = existsSync(runs) ? readdirSync(runs).sort() : [];
   const result = await internals.runExternalCli({ runner: "agy", model: "default", variant: "" }, {
     agent: "builder", prompt: "Edit src/a.txt", cwd: repo,
     targetCwd: nodePath.join(scratch, "missing-target"),
@@ -991,8 +995,11 @@ test("AGY refuses an unavailable target baseline before spawning the payload", a
     timeoutMs: 10000,
   });
   assert.equal(result.errorType, "external_runner_guard_unverifiable");
+  assert.equal(result.agentNeverStarted, true);
   assert.equal(result.targetCheckoutGuard?.stage, "preflight");
   assert.equal(result.targetCheckoutGuard?.workerStarted, false);
+  assert.equal(result.runnerSidecarDir, undefined);
+  assert.deepEqual(readdirSync(runs).sort(), sidecarsBefore);
   assert.match(result.stderr, /No worker was started/);
   assert.equal(records("agy").length, 0);
   const capacity = await providerCapacitySnapshot();
@@ -1005,11 +1012,14 @@ test("B-116: a target checkout git cannot read after agy ran fails closed, witho
   // agy leaves the target's index unreadable: the after-capture fails, which proves nothing.
   const index = nodePath.join(repo, ".git", "index");
   const saved = readFileSync(index);
+  clearRecords();
   writeControl({ agy: "write-target", targetFile: index, writeFile: "src/a.txt", content: "a by agy\n" });
   try {
     const text = await run(runnerWriteJob(requirement("agy", "default")));
     assert.equal(errorTypeOf(text), "external_runner_guard_unverifiable", text);
     assert.match(text, /could not be checked after agy ran/);
+    assert.match(text, /Target checkout guard: postflight check failed after the worker ran/);
+    assert.equal(records("agy").length, 1);
     assert.ok(!(await cooldownKeys()).has(`${KEY}:agy`), "nothing was seen, so agy is not paused");
   } finally {
     writeFileSync(index, saved);
