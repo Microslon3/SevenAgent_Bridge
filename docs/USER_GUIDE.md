@@ -175,6 +175,12 @@ missing, denied or unverified tool; it never enables one automatically. MCP tool
 flags alone do not establish connected tools. External CLI routes currently have
 no attested tool inventory and refuse nonempty required-tool contracts.
 
+For a pure OpenCode V2 2.2.2 profile, the Bridge checks active built-in registrations
+for `read`, `glob` and `grep` in the private server's `plugin.list` inventory. The
+role must also allow the required tool under its effective permission rules. A
+missing registration, a permission restriction and unavailable inventory evidence
+have distinct diagnostics.
+
 ### File-scoped read-only jobs
 
 A nonempty `scopeContract.scope.read` (or its `scopeContract.read` shorthand)

@@ -2033,7 +2033,9 @@ async function readAgentDebugMetadataUncached(agent, cwd, { forcePure = false, r
     return { ok: false, errorType: "agent_metadata_unavailable", error: summarizeStderr(result.stderr), metadata: null };
   }
   try {
-    const metadata = normalizeAgentDebugMetadata(JSON.parse(result.stdout), agent, { isolatedRuntimeRoot: result.isolatedRuntimeRoot || "" });
+    const metadata = normalizeAgentDebugMetadata(JSON.parse(result.stdout), agent, {
+      isolatedRuntimeRoot: result.isolatedRuntimeRoot || "", v2Inventory: CONFIG.openCodeCliMajor === "2",
+    });
     const sourceProfileError = metadata ? await managedAgentSourceProfileError(agent, metadata) : null;
     if (sourceProfileError) {
       return { ok: false, ...sourceProfileError, metadata: null, isolatedRuntimeRoot: result.isolatedRuntimeRoot || "" };
@@ -2117,11 +2119,13 @@ async function safeOpenCodeCommand(args, cwd, timeoutMs = 1000 * 30, { forcePure
   const activeProfile = openCodeProfileRuntime.current();
   const externalPluginsAllowed = activeProfile ? Boolean(activeProfile.pluginManifestPath) : CONFIG.allowExternalPlugins;
   const pure = forcePure || !externalPluginsAllowed;
+  let builtinToolsApproved = false;
   // V2 has no --pure switch. Discovery itself activates plugins, so validate the
   // pure profile before starting even a read-only inventory process.
   if (CONFIG.openCodeCliMajor === "2") {
     const policy = await verifyExternalPluginPolicy(cwd);
     if (!policy.ok) return { stdout: "", stderr: policy.error, exitCode: "plugin_policy_rejected", pluginPolicy: policy };
+    builtinToolsApproved = policy.mode === "pure";
   }
   if (!pure) {
     const pluginPolicy = verifiedPluginPolicy || await verifyExternalPluginPolicy(cwd);
@@ -2144,7 +2148,7 @@ async function safeOpenCodeCommand(args, cwd, timeoutMs = 1000 * 30, { forcePure
       : await runCommand(OPENCODE_EXE, commandArgs, cwd, timeoutMs, executionEnv);
     result = { ...commandResult, isolatedRuntimeRoot: isolatedRuntime?.root || "" };
     if (v2Command && result.exitCode === 0) {
-      try { result.stdout = v2BridgeOutput(v2Command, result.stdout); }
+      try { result.stdout = v2BridgeOutput(v2Command, result.stdout, { builtinToolsApproved }); }
       catch (error) { result = { ...result, stdout: "", stderr: error.message, exitCode: "opencode_v2_metadata_invalid" }; }
     }
   } finally {
@@ -2196,7 +2200,7 @@ async function createAttestedOpenCodeRuntime({ cwd, agent, metadata, readScope, 
       try { if (role.exitCode === 0) rawRole = JSON.parse(role.stdout); }
       catch { /* Missing or malformed role evidence is refused below. */ }
       if (routedWriter) {
-        const currentRole = normalizeAgentDebugMetadata(rawRole, agent);
+        const currentRole = normalizeAgentDebugMetadata(rawRole, agent, { v2Inventory: CONFIG.openCodeCliMajor === "2" });
         if (currentRole?.permissionProfileSha256 === metadata.permissionProfileSha256) writerPolicy = repositoryWriterPolicy(rawRole);
         if (!writerPolicy) throw Object.assign(new Error("The original writer role changed or could not attest protected edits and repository tools."),
           { errorType: "provider_route_writer_policy_unverified" });
