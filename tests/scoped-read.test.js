@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, lstat, writeFile, readFile, readdir, link, symlink, ren
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { projectReadScope, repositoryReadPolicy, repositoryReadToolsAllowed, scopedReadPolicy, verifyRepositoryReader, verifyScopedReader } from "../lib/scoped-read.js";
+import { DEFAULT_FORBIDDEN_EDIT_PATHS } from "../lib/scope-contract.js";
+import { projectReadScope, repositoryReadPolicy, repositoryReadToolsAllowed, repositoryWriterPolicy, scopedReadPolicy, verifyRepositoryReader, verifyRepositoryWriter, verifyScopedReader } from "../lib/scoped-read.js";
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "bridge-scoped-read-")));
@@ -122,4 +123,27 @@ test("the original role must permit each repository read tool without a later re
   assert.equal(repositoryReadToolsAllowed({ tools, permission: [allow, rule("g*", "*", "ask")] }), false);
   assert.equal(repositoryReadToolsAllowed({ tools, permission: [allow, rule("*", "*", "deny")] }), false);
   assert.equal(repositoryReadToolsAllowed({ tools: { ...tools, grep: false }, permission: [allow] }), false);
+});
+
+test("writer attestation preserves protected edits and restrictive source read rules", () => {
+  const rule = (permission, pattern, action) => ({ permission, pattern, action });
+  const tools = { read: true, glob: true, grep: true, edit: true, write: true, bash: false };
+  const edit = { "*": "allow", ...Object.fromEntries(DEFAULT_FORBIDDEN_EDIT_PATHS.map(pattern => [pattern, "deny"])) };
+  const source = [rule("*", "*", "allow"), rule("read", "*.env", "ask"), rule("read", "private/**", "deny"),
+    ...Object.entries(edit).map(([pattern, action]) => rule("edit", pattern, action))];
+  const policy = repositoryWriterPolicy({ tools, permission: source });
+  assert.deepEqual(policy, { "*": "deny", read: { "*": "allow", "*.env": "deny", "private/**": "deny" },
+    glob: { "*": "allow" }, grep: { "*": "allow" }, edit });
+  assert.equal(repositoryWriterPolicy({ tools, permission: source.slice(0, -1) }), null);
+  assert.equal(repositoryWriterPolicy({ tools, permission: [...source, rule("*", "*", "allow")] }), null);
+  assert.equal(repositoryWriterPolicy({ tools, permission: [...source, rule("ed*", "*", "allow")] }), null);
+  assert.equal(repositoryWriterPolicy({ tools: { ...tools, write: false }, permission: source }), null);
+
+  const expected = { mode: "all", provider: "route", model: "fixture" };
+  const effective = { name: "builder", mode: "all", model: { providerID: "route", modelID: "fixture" }, tools,
+    permission: [rule("*", "*", "deny"), ...Object.entries(policy).slice(1).flatMap(([permission, rules]) =>
+      Object.entries(rules).map(([pattern, action]) => rule(permission, pattern, action)))] };
+  assert.equal(verifyRepositoryWriter(effective, "builder", expected, policy), true);
+  assert.equal(verifyRepositoryWriter({ ...effective, tools: { ...tools, bash: true } }, "builder", expected, policy), false);
+  assert.equal(verifyRepositoryWriter({ ...effective, permission: effective.permission.slice(0, -1) }, "builder", expected, policy), false);
 });

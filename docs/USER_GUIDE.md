@@ -237,9 +237,18 @@ redirect destinations stay out of these events.
 This mode supports direct and queued read jobs with concrete `scope.read` files
 in OpenCode 1.18.32. Managed roles with unrestricted `read`, `glob` and `grep`
 permissions can also read the repository with those tools. A read job with
-forbidden paths must enumerate its permitted files in `scope.read`. Other
-execution routes refuse payload dispatch while the policy is set. Retries reuse
-the job's approved route policy and check the effective configuration again.
+forbidden paths must enumerate its permitted files in `scope.read`.
+
+Managed writers can run directly or from the queue with `allowedEdits` and a
+Bridge worktree. Set `CODEX_OPENCODE_WORKTREE_MODE=write` or `all` to create one
+for a write job. The worker can use `read`, `glob`, `grep`, `edit` and `write`.
+It inherits the original role's file rules for those tools, applies denies in
+place of interactive prompts, and has no shell or delegation tools. Bridge
+checks the worktree changes against `allowedEdits` and the job's forbidden paths
+before accepting the result.
+
+Other execution routes refuse payload dispatch while the policy is set. Retries
+reuse the job's approved route policy and check the effective configuration again.
 Automatic model fallback is disabled in this mode.
 The queue binds new jobs to the policy at submission and requires the same policy
 on the executing worker.

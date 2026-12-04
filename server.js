@@ -27,7 +27,7 @@ import { buildTrustedGitEnv as sharedTrustedGitEnv, gitControlDirectories as sha
 import { isGitExecutable } from "./lib/git-executable.js";
 import { checkPrivateProjectDirectory } from "./lib/state/project-paths.js";
 import { runTrustedGit } from "./lib/git-control.js";
-import { SCOPED_OPENCODE_VERSION, projectReadScope, repositoryReadPolicy, repositoryReadToolsAllowed, scopedReadPolicy, verifyRepositoryReader, verifyScopedReader } from "./lib/scoped-read.js";
+import { SCOPED_OPENCODE_VERSION, projectReadScope, repositoryReadPolicy, repositoryReadToolsAllowed, repositoryWriterPolicy, scopedReadPolicy, verifyRepositoryReader, verifyRepositoryWriter, verifyScopedReader } from "./lib/scoped-read.js";
 import { ROUTE_PROVIDER_ID, attestProviderRoute, bindProviderRoutePolicy, startProviderRouteGateway, verifyProviderRouteWorkerConfig } from "./lib/provider-route.js";
 import { binaryTextFilesInPatch, patchFileEntries, diffStatFromPatch, createNativeGitPatchInspector } from "./lib/git-patch.js";
 import { createNativeCoreRunner } from "./lib/native-core.js";
@@ -2157,35 +2157,43 @@ async function safeOpenCodeCommand(args, cwd, timeoutMs = 1000 * 30, { forcePure
     : { stdout: "", stderr: `Isolated OpenCode runtime cleanup failed: ${cleanup.error}`, exitCode: "isolated_runtime_cleanup_failed", isolatedRuntimeRoot: ownedRuntime?.root || "" };
 }
 
-async function createAttestedReadRuntime({ cwd, agent, metadata, readScope, routes, modelRequirement, signal }) {
-  if (CONFIG.openCodeCliMajor === "2") throw new Error("Attested reading requires OpenCode V1 " + SCOPED_OPENCODE_VERSION + ".");
+async function createAttestedOpenCodeRuntime({ cwd, agent, metadata, readScope, routedWriter, routes, modelRequirement, signal }) {
+  if (CONFIG.openCodeCliMajor === "2") throw new Error("Attested worker permissions require OpenCode V1 " + SCOPED_OPENCODE_VERSION + ".");
   const timeout = CONFIG.attestationCommandTimeoutMs;
   const version = await safeOpenCodeCommand(["--version"], cwd, timeout, { forcePure: true, runtimeContext: { env: buildOpenCodeEnv() } });
   if (version.exitCode !== 0 || version.stdout.trim() !== SCOPED_OPENCODE_VERSION) {
-    throw new Error("Attested reading requires OpenCode " + SCOPED_OPENCODE_VERSION + " with the verified read-tool boundary.");
+    throw new Error("Attested worker permissions require OpenCode " + SCOPED_OPENCODE_VERSION + ".");
   }
   signal?.throwIfAborted();
   const normal = buildOpenCodeEnv();
   const source = await safeOpenCodeCommand(["debug", "config"], cwd, timeout, { forcePure: true, runtimeContext: { env: normal } });
-  if (source.exitCode !== 0) throw new Error("The scoped reader could not load the operator's provider configuration.");
+  if (source.exitCode !== 0) throw new Error("Could not load the operator's provider configuration for the isolated worker.");
   let config;
   try { config = JSON.parse(source.stdout); }
-  catch { throw new Error("The scoped reader could not verify the operator's provider configuration."); }
+  catch { throw new Error("Could not verify the operator's provider configuration for the isolated worker."); }
   if (config?.disabled_providers?.includes(metadata.provider)
     || (config?.enabled_providers && !config.enabled_providers.includes(metadata.provider))) {
-    throw new Error("The scoped reader's provider is disabled in the operator configuration.");
+    throw new Error("The worker's provider is disabled in the operator configuration.");
   }
   const provider = config?.provider && Object.hasOwn(config.provider, metadata.provider)
     ? config.provider[metadata.provider] : undefined;
   const route = routes ? attestProviderRoute(routes, metadata, modelRequirement, config) : null;
+  let writerPolicy;
   if (!readScope) {
-    if (!route) throw new Error("Attested repository reading requires an approved provider route.");
+    if (!route) throw new Error("Attested repository access requires an approved provider route.");
     const role = await safeOpenCodeCommand(["debug", "agent", agent], cwd, timeout, { forcePure: true, runtimeContext: { env: normal } });
-    let allowed = false;
-    try { allowed = role.exitCode === 0 && repositoryReadToolsAllowed(JSON.parse(role.stdout)); }
+    let rawRole;
+    try { if (role.exitCode === 0) rawRole = JSON.parse(role.stdout); }
     catch { /* Missing or malformed role evidence is refused below. */ }
-    if (!allowed) throw Object.assign(new Error("The original role did not attest unrestricted read, glob and grep permissions."),
-      { errorType: "provider_route_reader_policy_unverified" });
+    if (routedWriter) {
+      const currentRole = normalizeAgentDebugMetadata(rawRole, agent);
+      if (currentRole?.permissionProfileSha256 === metadata.permissionProfileSha256) writerPolicy = repositoryWriterPolicy(rawRole);
+      if (!writerPolicy) throw Object.assign(new Error("The original writer role changed or could not attest protected edits and repository tools."),
+        { errorType: "provider_route_writer_policy_unverified" });
+    } else if (!repositoryReadToolsAllowed(rawRole || {})) {
+      throw Object.assign(new Error("The original role did not attest unrestricted read, glob and grep permissions."),
+        { errorType: "provider_route_reader_policy_unverified" });
+    }
   }
   signal?.throwIfAborted();
   const runtime = await createIsolatedOpenCodeRuntime();
@@ -2248,8 +2256,10 @@ async function createAttestedReadRuntime({ cwd, agent, metadata, readScope, rout
           ...(metadata.variant ? { variant: metadata.variant } : {}),
           prompt: readScope
             ? "Read only the files explicitly listed in the task, using the read tool. Report when another file must be added to scope.read."
-            : "Use read, glob and grep to explore the assigned repository. Report any required action that those tools cannot perform.",
-          permission: readScope ? scopedReadPolicy(patterns) : repositoryReadPolicy(),
+            : writerPolicy
+              ? "Use read, glob, grep, edit and write on the assigned Git worktree. Stay within the task's allowed edits and report verification that requires unavailable tools."
+              : "Use read, glob and grep to explore the assigned repository. Report any required action that those tools cannot perform.",
+          permission: readScope ? scopedReadPolicy(patterns) : writerPolicy || repositoryReadPolicy(),
         },
       },
     });
@@ -2267,8 +2277,9 @@ async function createAttestedReadRuntime({ cwd, agent, metadata, readScope, rout
       try {
         const effective = JSON.parse(probe.stdout);
         const outputPattern = path.join(env.XDG_DATA_HOME, "opencode", "tool-output", "*");
-        return readScope ? verifyScopedReader(effective, agent, workerMetadata, patterns, outputPattern)
-          : verifyRepositoryReader(effective, agent, workerMetadata, outputPattern);
+        if (readScope) return verifyScopedReader(effective, agent, workerMetadata, patterns, outputPattern);
+        if (writerPolicy) return verifyRepositoryWriter(effective, agent, workerMetadata, writerPolicy, outputPattern);
+        return verifyRepositoryReader(effective, agent, workerMetadata, outputPattern);
       }
       catch { return false; }
     };
@@ -2276,7 +2287,7 @@ async function createAttestedReadRuntime({ cwd, agent, metadata, readScope, rout
   } catch (error) {
     await runtime.routeGateway?.close();
     const cleanup = await wipeIsolatedOpenCodeRuntime(runtime.root);
-    if (!cleanup.ok) throw new Error("Scoped workspace setup and cleanup failed.");
+    if (!cleanup.ok) throw new Error("Isolated OpenCode setup and cleanup failed.");
     throw error;
   }
 }
@@ -2579,7 +2590,7 @@ async function loadProjectAgentPolicy(
 
 const { callerPathSpellings, pathSpeller, buildCompactPrompt, dependencyRequestPayloadSchema, DEPENDENCY_ABSENT, parseDependencyRequest, openCodePromptArgument, openCodeRunArgs, OPENCODE_WINDOWS_COMMAND_LINE_LIMIT, OPENCODE_POSIX_ARGUMENT_BYTE_LIMIT, openCodeCommandLineLengthError, commandShape, timeoutForAgent, unboundedTimeoutForAgent, isTimeoutResult, applyRateLimitOutcome, rateLimitPauseReason, classifyResultError, createPhaseClock, PHASE_LABELS, formatPhaseTimings } = createOpenCodeCommandRuntime({ CONFIG, DEFAULT_RETURN_FORMAT, OPENCODE_EXE, defaultBuilderTimeoutMs, defaultContractorOrchestratorTimeoutMs, defaultOrchestratorTimeoutMs, defaultReadOnlyAgentTimeoutMs, defaultWriteAgentTimeoutMs, getOpenCodeWorkerProfile: () => openCodeProfileRuntime.current(), isOrchestratorAgent: (...args) => isOrchestratorAgent(...args), nowMs });
 
-const { runOpenCode, readOnlyResultRetryable, runOpenCodeWithPolicy, readOnlyRetryBudgetExhaustedResult, logOpenCodeResult } = createOpenCodeRunRuntime({ CONFIG, MCP_CONTRACTOR_ORCHESTRATOR_AGENT, OPENCODE_EXE, acquireProviderLease, agentIdleTimeoutForModel, allowlistedModelOverride, applyModelOverrideToMetadata, applyRateLimitOutcome, buildOpenCodeEnv, classifyResultError, clearAgentActivity, combineAbortSignals: (...args) => combineAbortSignals(...args), commandShape, containmentRecord, createIsolatedOpenCodeRuntime, createAttestedReadRuntime, defaultWriteAgentTimeoutMs, delayWithSignal, detectsOpenCodeFallback, effectiveReadOnlyMetadataError, emptyOpenCodeUsage, getOpenCodeWorkerProfile: () => openCodeProfileRuntime.current(), inspectOpenCodeEventStream: inspectOpenCodeEventStreamWithNativeMetrics, isManagedReadOnlyAgent: (...args) => isManagedReadOnlyAgent(...args), isTimeoutResult, logEvent, maxReadOnlyAgentRetries, mergeHeavyToolCalls, modelPauseKeyForMetadata, noteAgentActivity, nowMs, openCodeCommandLineLengthError, openCodeRunArgs, parseDependencyRequest, providerKeyForMetadata, providerSlotWaitStorage, providerSlotWaitingJobs, quarantineProviderLease, quotaGroupProviderKeys, rateLimitPauseReason, readAgentDebugMetadata, readAgentDebugMetadataUncached, reattestAgentMetadata, recordProviderCooldown, recordRateLimitPause, releaseProviderLease, runSpawnCommand, startProviderLeaseHeartbeat, summarizeStderr, timeoutForAgent, verifyExternalPluginPolicy, wipeIsolatedOpenCodeRuntime, externalRunnerSelection: (...args) => externalRunnerSelection(...args), runExternalCli: (...args) => runExternalCli(...args) });
+const { runOpenCode, readOnlyResultRetryable, runOpenCodeWithPolicy, readOnlyRetryBudgetExhaustedResult, logOpenCodeResult } = createOpenCodeRunRuntime({ CONFIG, MCP_CONTRACTOR_ORCHESTRATOR_AGENT, OPENCODE_EXE, acquireProviderLease, agentIdleTimeoutForModel, allowlistedModelOverride, applyModelOverrideToMetadata, applyRateLimitOutcome, buildOpenCodeEnv, classifyResultError, clearAgentActivity, combineAbortSignals: (...args) => combineAbortSignals(...args), commandShape, containmentRecord, createIsolatedOpenCodeRuntime, createAttestedOpenCodeRuntime, defaultWriteAgentTimeoutMs, delayWithSignal, detectsOpenCodeFallback, effectiveReadOnlyMetadataError, emptyOpenCodeUsage, getOpenCodeWorkerProfile: () => openCodeProfileRuntime.current(), inspectOpenCodeEventStream: inspectOpenCodeEventStreamWithNativeMetrics, isManagedReadOnlyAgent: (...args) => isManagedReadOnlyAgent(...args), isManagedWriter: agent => WRITE_CAPABLE_AGENTS.has(String(agent).toLowerCase()), isTimeoutResult, logEvent, maxReadOnlyAgentRetries, mergeHeavyToolCalls, modelPauseKeyForMetadata, noteAgentActivity, nowMs, openCodeCommandLineLengthError, openCodeRunArgs, parseDependencyRequest, providerKeyForMetadata, providerSlotWaitStorage, providerSlotWaitingJobs, quarantineProviderLease, quotaGroupProviderKeys, rateLimitPauseReason, readAgentDebugMetadata, readAgentDebugMetadataUncached, reattestAgentMetadata, recordProviderCooldown, recordRateLimitPause, releaseProviderLease, runSpawnCommand, startProviderLeaseHeartbeat, summarizeStderr, timeoutForAgent, verifyExternalPluginPolicy, wipeIsolatedOpenCodeRuntime, externalRunnerSelection: (...args) => externalRunnerSelection(...args), runExternalCli: (...args) => runExternalCli(...args) });
 // Q-012: codex and agy as external runners; inert unless CODEX_OPENCODE_EXTERNAL_RUNNERS lists one.
 const { externalRunnerName, externalRunnerSelection, externalRunnerStartupProblems, buildRunnerEnv, resolveRunnerExecutable, verifyRunnerExecutable, runExternalCli, externalRunnerStatusLines, captureTargetState, targetStateChanges } = createExternalRunnersRuntime({ acquireProviderLease, activeModelOverrideAllowlist, agentIdleTimeoutForModel, allowlistedModelOverride, classifyResultError, clearAgentActivity, closeDb, combineAbortSignals: (...args) => combineAbortSignals(...args), CONFIG, containmentRecord, DEFAULT_OPENCODE_CONFIG_DIR, effectiveBridgeStateDirectory, isOrchestratorAgent: (...args) => isOrchestratorAgent(...args), isTimeoutResult, logEvent, modelPauseKeyForMetadata, noteAgentActivity, nowMs, OPENCODE_BASE_ENV_KEYS, openCodeCommandLineLengthError, openCodePromptArgument, openLockDb, parseDependencyRequest, parseModelAllowlistEntry, providerKeyForMetadata, providerSlotWaitingJobs, providerSlotWaitStorage, quarantineProviderLease, quotaGroupProviderKeys, rateLimitPauseReason, recordProviderCooldown, recordRateLimitPause, releaseProviderLease, resolveWindowsNodeShim, runCommand, runGitReadOnlyCommand, runSpawnCommand, SENSITIVE_ENV_PATTERN, sha256File, startProviderLeaseHeartbeat, summarizeStderr, USER_HOME_DIR });
 

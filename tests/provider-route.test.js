@@ -117,6 +117,35 @@ test("strict repository reading admits search tools and rejects other execution 
   assert.equal(restricted.errorType, "provider_route_reader_policy_unverified");
 });
 
+test("strict writer preflight requires a managed role and a separate Bridge worktree", async t => {
+  const key = "CODEX_OPENCODE_PROVIDER_ROUTES";
+  const original = process.env[key];
+  t.after(() => {
+    if (original === undefined) delete process.env[key];
+    else process.env[key] = original;
+  });
+  process.env[key] = JSON.stringify([approved]);
+  const metadata = { provider: "demo", model: "review", canEdit: true, protectedEditsDenied: true };
+  const runtime = createOpenCodeRunRuntime({ CONFIG: { openCodeCliMajor: "1" }, nowMs: Date.now,
+    timeoutForAgent: () => 1000, isManagedWriter: agent => agent === "builder", isManagedReadOnlyAgent: () => false,
+    allowlistedModelOverride: () => null, applyModelOverrideToMetadata: value => value,
+    commandShape: () => "opencode", emptyOpenCodeUsage: () => ({}), logEvent: () => {},
+    providerSlotWaitStorage: { getStore: () => null }, runSpawnCommand: () => assert.fail("preflight must not start a worker"),
+  });
+  const checkout = process.cwd();
+  const writerWorktree = path.resolve(checkout, "..", "fixture-worktree");
+  const plan = { lockType: "write", allowedEdits: ["src/allowed.txt"], scopeContract: {} };
+  const run = (options = {}, lockPlan = plan, agent = "builder") => runtime.runOpenCodeWithPolicy(
+    agent, "fixture task", checkout, true, lockPlan, 1000, { agentMetadata: { ok: true, metadata }, targetCwd: checkout, ...options });
+  assert.equal((await run({ writerWorktreePlanned: true })).exitCode, 0);
+  assert.equal((await run()).errorType, "provider_route_runner_unsupported");
+  assert.equal((await run({ writerWorktree: checkout })).errorType, "provider_route_runner_unsupported");
+  assert.equal((await run({ writerWorktree })).errorType, "provider_route_runner_unsupported");
+  assert.equal((await run({ writerWorktreePlanned: true }, { ...plan, allowedEdits: [] })).errorType, "provider_route_runner_unsupported");
+  assert.equal((await run({ writerWorktreePlanned: true }, plan, "unmanaged")).errorType, "provider_route_runner_unsupported");
+  assert.equal((await run({ writerWorktreePlanned: true }, { ...plan, scopeContract: { requiredTools: ["bash"] } })).errorType, "required_tools_unavailable");
+});
+
 test("repository reader retries reattest the original provider route and close each gateway", async t => {
   const key = "CODEX_OPENCODE_PROVIDER_ROUTES";
   const original = process.env[key];
@@ -134,7 +163,7 @@ test("repository reader retries reattest the original provider route and close e
     nowMs: Date.now, timeoutForAgent: () => 1000, maxReadOnlyAgentRetries: 1, isManagedReadOnlyAgent: () => true,
     allowlistedModelOverride: () => null, applyModelOverrideToMetadata: value => value,
     commandShape: () => "opencode", openCodeRunArgs: () => [], openCodeCommandLineLengthError: () => "",
-    createAttestedReadRuntime: async ({ routes, readScope }) => {
+    createAttestedOpenCodeRuntime: async ({ routes, readScope }) => {
       assert.equal(readScope, null);
       return { root: "fixture runtime", attestProvider: async () => { attested.push(routes[0].origin); return true; },
         attest: async () => true, routeGateway: { evidence: () => ({}), close: async () => { closed += 1; } } };
