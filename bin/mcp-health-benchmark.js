@@ -6,6 +6,7 @@ import { performance } from "node:perf_hooks";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { loadMcpEntry } from "./fresh-healthcheck.js";
+import { percentile } from "./benchmarks/metrics.js";
 
 const configPath = String(process.env.MCP_BENCH_CONFIG || "").trim();
 const serverPath = configPath ? "" : path.resolve(process.env.MCP_BENCH_SERVER || "");
@@ -13,14 +14,13 @@ const cwd = path.resolve(process.argv[2] || process.cwd());
 const iterations = Number.parseInt(process.env.MCP_BENCH_ITERATIONS || "2", 10);
 const benchmarkDryRunAgent = process.env.MCP_BENCH_DRY_RUN_AGENT === "true";
 const benchmarkDeepHealth = process.env.MCP_BENCH_DEEP === "true";
-if ((!configPath && !path.isAbsolute(serverPath)) || (configPath && !path.isAbsolute(configPath)) || !Number.isSafeInteger(iterations) || iterations < 1 || iterations > 10) {
-  throw new Error("Set absolute MCP_BENCH_CONFIG or MCP_BENCH_SERVER, plus between 1 and 10 MCP_BENCH_ITERATIONS.");
+if ((!configPath && !path.isAbsolute(serverPath)) || (configPath && !path.isAbsolute(configPath)) || !Number.isSafeInteger(iterations) || iterations < 1 || iterations > 200) {
+  throw new Error("Set absolute MCP_BENCH_CONFIG or MCP_BENCH_SERVER, plus between 1 and 200 MCP_BENCH_ITERATIONS.");
 }
 
 const entry = configPath
   ? await loadMcpEntry(configPath)
   : { command: process.execPath, args: [serverPath], env: process.env };
-const percentile = (values, fraction) => values.slice().sort((left, right) => left - right)[Math.max(0, Math.ceil(values.length * fraction) - 1)];
 
 const client = new Client({ name: "mcp-health-benchmark", version: "1.0.0" });
 const transport = new StdioClientTransport({
@@ -32,7 +32,9 @@ const transport = new StdioClientTransport({
 });
 
 try {
+  const initializeStarted = performance.now();
   await client.connect(transport);
+  process.stdout.write(`initialize_ms=${Math.round(performance.now() - initializeStarted)}\n`);
   const healthSamples = [];
   for (let index = 0; index < iterations; index += 1) {
     const started = performance.now();
@@ -48,7 +50,8 @@ try {
     process.stdout.write(`health_${index === 0 ? "cold" : `warm_${index}`}_ms=${elapsedMs} status=${healthy ? "healthy" : "attention"}\n`);
     assert.match(text, /status: healthy/i);
   }
-  process.stdout.write(`health_p50_ms=${percentile(healthSamples, 0.5)} health_p95_ms=${percentile(healthSamples, 0.95)} samples=${healthSamples.length}\n`);
+  const warm = healthSamples.slice(1);
+  process.stdout.write(`health_warm_p50_ms=${percentile(warm, 0.5) ?? "n/a"} health_warm_p95_ms=${percentile(warm, 0.95) ?? "n/a"} samples=${warm.length}\n`);
   if (benchmarkDryRunAgent) {
     const started = performance.now();
     const result = await client.callTool(
