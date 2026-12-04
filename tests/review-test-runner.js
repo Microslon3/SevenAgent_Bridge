@@ -48,7 +48,9 @@ test("canonical command inventory preserves every original argv and the grouped 
   assert.equal(allCommands.length, 191);
   const gitControlCommands = allCommands.filter(command => command.argv.includes("tests/git-control-hardening.test.js"));
   assert.equal(gitControlCommands.length, 1);
-  assert.deepEqual(gitControlCommands[0].argv, ["--test", "tests/git-control-hardening.test.js"]);
+  assert.deepEqual(gitControlCommands[0].argv.slice(0, 2), ["--test", "tests/git-control-hardening.test.js"]);
+  assert.equal(allCommands.filter(command => command.argv.includes("tests/scoped-read.test.js")).length, 1);
+  assert.ok(gitControlCommands[0].argv.includes("tests/scoped-read.test.js"));
   assert.equal(gitControlCommands[0].index, allCommands.length - 2);
   assert.equal(gitControlCommands[0].lane, "parallel");
   const flexFallbackCommand = allCommands.find(command => command.argv.includes("tests/review-flex-fallback.js"));
@@ -350,11 +352,18 @@ test("native profile copies preserve all bytes with a shared 16-file bound and d
   await assert.rejects(readFile(path.join(refused, "nested", "zzz-linked", "sentinel")), { code: "ENOENT" });
 });
 
+async function copyStandaloneRunner(root) {
+  const sources = ["bin/test-runner.js", "bin/main-module.js", "lib/git-executable.js", "tests/skip-gate.js"];
+  for (const file of sources) {
+    const destination = path.join(root, file);
+    await mkdir(path.dirname(destination), { recursive: true });
+    await copyFile(path.join(ROOT, file), destination);
+  }
+}
+
 test("the main runner reports startup, individual profile copies, cleanup and whole wall time", async () => {
   const root = path.join(scratch, "main-runner-fixture");
-  await mkdir(path.join(root, "bin"), { recursive: true }); await mkdir(path.join(root, "tests"));
-  for (const file of ["test-runner.js", "main-module.js"]) await copyFile(path.join(ROOT, "bin", file), path.join(root, "bin", file));
-  await copyFile(path.join(ROOT, "tests", "skip-gate.js"), path.join(root, "tests", "skip-gate.js"));
+  await copyStandaloneRunner(root);
   await writeFile(path.join(root, "fixture.mjs"), `import {finishSkips} from './tests/skip-gate.js'; await new Promise(resolve=>setTimeout(resolve,30)); finishSkips({file:'timing-fixture',total:1,skips:[]});`);
   await writeFile(path.join(root, "package.json"), JSON.stringify({ type: "module", scripts: { "test:commands": "node tests/skip-gate.js --self-test && node tests/skip-gate.js --reset && node fixture.mjs && node tests/skip-gate.js --summary" } }));
   const env = await prepareTestEnvironment(path.join(scratch, "main-parent"), process.env, { copyProfiles: false });
@@ -414,9 +423,7 @@ test("private profiles copy public native prerequisites without credentials, his
 
 test("a real failing main gate scrubs generated credentials before retaining diagnostic profiles", async () => {
   const root = path.join(scratch, "failed-main-runner");
-  await mkdir(path.join(root, "bin"), { recursive: true }); await mkdir(path.join(root, "tests"));
-  for (const file of ["test-runner.js", "main-module.js"]) await copyFile(path.join(ROOT, "bin", file), path.join(root, "bin", file));
-  await copyFile(path.join(ROOT, "tests", "skip-gate.js"), path.join(root, "tests", "skip-gate.js"));
+  await copyStandaloneRunner(root);
   await writeFile(path.join(root, "fail.mjs"), `import fs from 'node:fs/promises'; import path from 'node:path';
     for(const [base,name] of [[process.env.XDG_DATA_HOME,'auth.json'],[process.env.XDG_DATA_HOME,'account.json'],[process.env.XDG_CONFIG_HOME,'antigravity-accounts.json']]) {
       const dir=path.join(base,'opencode'); await fs.mkdir(dir,{recursive:true}); await fs.writeFile(path.join(dir,name),'generated fixture credential'); }
@@ -684,7 +691,7 @@ test("skip capture uses the final child's temp and runner PPID rather than the d
 async function skipReceiptFixture(spec) {
   const root = path.join(scratch, `skip-receipt-${spec.name}`);
   for (const directory of ["bin", "lib", "tests", "opencode/agents", "opencode/skills", "skills", "vendor/delegate-skills", "docs"]) await mkdir(path.join(root, directory), { recursive: true });
-  for (const file of ["bin/test-runner.js", "bin/main-module.js", "tests/skip-gate.js"]) await copyFile(path.join(ROOT, file), path.join(root, file));
+  await copyStandaloneRunner(root);
   const input = { file: `receipt-${spec.name}`, total: spec.total, skips: spec.skips || [], partial: spec.partial || [] };
   await writeFile(path.join(root, "tests", "fixture.js"), `import {finishSkips} from './skip-gate.js';
     import fs from 'node:fs';import path from 'node:path';import {tmpdir} from 'node:os';
