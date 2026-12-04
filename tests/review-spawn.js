@@ -826,7 +826,8 @@ async function directCancellationFixture({ writer = false, disconnect = false, a
     cwd: repo, write: writer, lockMode: "strict", lockedPaths: ["src/a.txt"], allowedEdits: writer ? ["src/a.txt"] : [],
     timeoutMs: 15000, scopeContract: writer
       ? { mode: "write", read: ["src/a.txt", "validate.cjs"], write: ["src/a.txt"], allowedEdits: ["src/a.txt"], forbidden: [], shared: [], serialOnly: [], validationCommand: "node validate.cjs" }
-      : { mode: "read", read: ["src/a.txt"] },
+      // Keep the lock for cancellation; this fake CLI is not a scoped OpenCode reader.
+      : { mode: "read" },
     ...(writer ? { validationCommand: "node validate.cjs" } : {}) };
   let toolOutcome = null;
   const pending = client.callTool({ name: "run_opencode_agent", arguments: job }, undefined, { signal: controller.signal, timeout: 60000 })
