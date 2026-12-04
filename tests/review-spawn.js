@@ -10,6 +10,7 @@ if (!process.argv.includes("--self-test")) process.argv.push("--self-test");
 import "./test-env.js"; // B-179: scratch XDG_CONFIG_HOME before the bridge reads it
 import { execFile as execFileCallback } from "node:child_process";
 import { readBridgeSource } from "./bridge-source.js";
+import { MAX_PAYLOAD_STDIN_BYTES } from "../lib/process-input.js";
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, rm, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -131,8 +132,9 @@ async function buildFakeOpenCode() {
       "  if (!run) { fputs(\"unexpected fake OpenCode arguments\", stderr); return 2; }",
       `  FILE *log = fopen(${JSON.stringify(fakeOpenCodeLog)}, "ab");`,
       "  if (log) { for (int i = 1; i < argc; i += 1) { fputs(argv[i], log); fputc(0x1f, log); } fputc(0x1e, log); fclose(log); }",
-      "  if (argc > 1 && strstr(argv[argc - 1], \"DIRECT_CANCEL\")) {",
-      "    if (strstr(argv[argc - 1], \"DIRECT_WRITE\")) { FILE *edit = fopen(\"src/a.txt\", \"wb\"); if (!edit) return 3; fputs(\"cancelled writer output\\n\", edit); fclose(edit); }",
+      `  static char prompt[${MAX_PAYLOAD_STDIN_BYTES + 1}]; fread(prompt, 1, sizeof(prompt) - 1, stdin);`,
+      "  if (strstr(prompt, \"DIRECT_CANCEL\")) {",
+      "    if (strstr(prompt, \"DIRECT_WRITE\")) { FILE *edit = fopen(\"src/a.txt\", \"wb\"); if (!edit) return 3; fputs(\"cancelled writer output\\n\", edit); fclose(edit); }",
       "    STARTUPINFOA si = {0}; PROCESS_INFORMATION pi = {0}; si.cb = sizeof(si);",
       "    char command[32768]; snprintf(command, sizeof(command), \"\\\"%s\\\" --fixture-child\", argv[0]);",
       "    if (!CreateProcessA(NULL, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return 4;",
@@ -140,7 +142,7 @@ async function buildFakeOpenCode() {
       "    if (started) { fprintf(started, \"{\\\"pid\\\":%lu,\\\"childPid\\\":%lu}\", GetCurrentProcessId(), pi.dwProcessId); fclose(started); }",
       "    CloseHandle(pi.hThread); CloseHandle(pi.hProcess); Sleep(60000);",
       "  }",
-      "  if (argc > 1 && strstr(argv[argc - 1], \"SLEEP2S\")) Sleep(2000);",
+      "  if (strstr(prompt, \"SLEEP2S\")) Sleep(2000);",
       `  fputs(${JSON.stringify(`${fakeEvents}\n`)}, stdout); fflush(stdout); return 0;`,
       "}",
     ].join("\n"), "utf8");
@@ -168,20 +170,21 @@ async function buildFakeOpenCode() {
     "if (!argv.includes('run')) { process.stderr.write('unexpected fake OpenCode arguments'); process.exit(2); }",
     `fs.appendFileSync(${JSON.stringify(fakeOpenCodeLog)}, argv.map((item) => item + '\\x1f').join('') + '\\x1e');`,
     `const done = () => { process.stdout.write(${JSON.stringify(`${fakeEvents}\n`)}); };`,
-    "if (String(argv.at(-1)).includes('DIRECT_CANCEL')) {",
-    "  if (String(argv.at(-1)).includes('DIRECT_WRITE')) fs.writeFileSync('src/a.txt', 'cancelled writer output\\n');",
+    "const prompt = fs.readFileSync(0, 'utf8');",
+    "if (prompt.includes('DIRECT_CANCEL')) {",
+    "  if (prompt.includes('DIRECT_WRITE')) fs.writeFileSync('src/a.txt', 'cancelled writer output\\n');",
     "  const child = require('node:child_process').spawn(process.execPath, [__filename, '--fixture-child'], { stdio: 'ignore' });",
     `  fs.writeFileSync(${JSON.stringify(fakeDirectStart)}, JSON.stringify({ pid: process.pid, childPid: child.pid }));`,
     "  setTimeout(done, 60000);",
     "} else",
-    "if (String(argv[argv.length - 1]).includes('SLEEP2S')) setTimeout(done, 2000); else done();",
+    "if (prompt.includes('SLEEP2S')) setTimeout(done, 2000); else done();",
   ].join("\n"), { encoding: "utf8", mode: 0o755 });
   return true;
 }
 fakeOpenCodeReady = await buildFakeOpenCode();
 const fixtureMetadata = () => ({ ok: true, metadata: internals.normalizeAgentDebugMetadata(structuredClone(fixtureAgentDebug), fixtureAgentName), pluginPolicy: { ok: true, mode: "pure", plugins: [] } });
 async function lastFakeRunArgs() {
-  // Records end with 0x1e and arguments with 0x1f: prompts contain newlines.
+  // Records end with 0x1e and arguments with 0x1f.
   const lines = (await readFile(fakeOpenCodeLog, "utf8")).split("\x1e").filter(Boolean);
   return lines.at(-1).split("\x1f").slice(0, -1);
 }
@@ -215,13 +218,11 @@ await test("#1 model/provider/variant values that look like options are rejected
   assert.equal(parse("opencode/-model"), null);
   assert.deepEqual(parse("opencode/gpt-5.3-codex@high"), { provider: "opencode", model: "gpt-5.3-codex", variant: "high" });
 });
-await test("#1 opencode run receives --model=/--variant= as single tokens and a prompt that is never an option", async () => {
-  const args = need("openCodeRunArgs")("planner", "--attach=http://host:4096 do it", { provider: "opencode", model: "gpt-5.3-codex", variant: "--file=/etc/passwd" });
+await test("#1 opencode run receives --model=/--variant= as single tokens", async () => {
+  const args = need("openCodeRunArgs")("planner", { provider: "opencode", model: "gpt-5.3-codex", variant: "--file=/etc/passwd" });
   assert.ok(args.includes("--model=opencode/gpt-5.3-codex"), args.join(" "));
   assert.ok(args.includes("--variant=--file=/etc/passwd"), args.join(" "));
   assert.ok(!args.includes("--variant") && !args.includes("--model"), args.join(" "));
-  assert.ok(!String(args.at(-1)).startsWith("-"), `prompt argument starts with a dash: ${args.at(-1)}`);
-  assert.ok(String(args.at(-1)).includes("--attach=http://host:4096 do it"), "the prompt text itself is preserved");
 });
 await test("#1 end to end: the spawned opencode sees the pinned model and variant as single tokens", async () => {
   if (!fakeOpenCodeReady) skipTest(fakeOpenCodeSkipReason);
@@ -230,7 +231,7 @@ await test("#1 end to end: the spawned opencode sees the pinned model and varian
   const argv = await lastFakeRunArgs();
   assert.ok(argv.includes("--model=opencode/muse-spark-1.3-contributor-free"), argv.join(" "));
   assert.ok(argv.includes("--variant=high"), argv.join(" "));
-  assert.ok(!argv.at(-1).startsWith("-"), argv.at(-1));
+  assert.ok(!argv.some(argument => argument.includes("starts with a dash")), "the prompt stays out of argv");
 });
 
 // #2 provider slot taken on the provider the run will actually use
@@ -742,7 +743,7 @@ await test("#25 an over-long prompt fails with prompt_too_long before any slot o
   assert.match(lengthError("opencode", ["run", "x".repeat(40_000)], "win32"), /32767/);
   assert.equal(lengthError("opencode", ["run", "x".repeat(20_000)], "win32"), "");
   assert.match(lengthError("opencode", ["run", "x".repeat(200_000)], "linux"), /131071/);
-  const huge = process.platform === "win32" ? "y".repeat(40_000) : "y".repeat(200_000);
+  const huge = "é".repeat(MAX_PAYLOAD_STDIN_BYTES / 2 + 1);
   const result = await need("runOpenCode")(fixtureAgentName, huge, workCwd, false, 20_000, { agentMetadata: fixtureMetadata() });
   assert.equal(result.errorType, "prompt_too_long");
 });
