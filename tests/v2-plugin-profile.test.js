@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -12,7 +12,7 @@ const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const shaFile = async file => sha(await readFile(file));
 
 async function fixture(t) {
-  const base = await mkdtemp(path.join(tmpdir(), "bridge-v2-plugin-profile-"));
+  const base = await realpath(await mkdtemp(path.join(tmpdir(), "bridge-v2-plugin-profile-")));
   t.after(() => rm(base, { recursive: true, force: true }));
   const profile = path.join(base, "profile");
   const opencodeDir = path.join(profile, "opencode");
