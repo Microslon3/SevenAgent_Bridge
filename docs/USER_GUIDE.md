@@ -109,7 +109,7 @@ Codex                    = final authority (only Codex integrates, only after re
 What this means in practice:
 
 - An agent that edits a file it was not allowed to edit gets its whole result **rejected**.
-- The contract's `read` list only **guides** the agent. It is printed in the agent's prompt and used to decide whether a reader overlaps a writer, but it does not stop an agent from reading other files in the project or worktree. Only edits are enforced. For real read isolation, use a sanitized workspace (`sanitizedWorkspace`, see [REFERENCE.md](REFERENCE.md#sanitized-workspaces)): the agent then runs in a folder that holds only the manifest-pinned files. Even that is a file-level check, not an operating-system sandbox.
+- An ordinary read job on OpenCode 1.18.32 with a nonempty `scope.read` runs in a temporary workspace containing only the listed files. Use `sanitizedWorkspace` for a workspace pinned by a file manifest. [Sanitized workspace reference](REFERENCE.md#sanitized-workspaces)
 - Read-only roles (`planner`, `architect`, `reviewer`, `tester`, `explore`) **cannot edit**, and cannot launch nested agents.
 - Secrets (`.env`, `*.pem`, `*.key`, `secrets/**`) are forbidden by default.
 - Package manifests, lockfiles, schemas and migrations are **serial-only**, so two agents never change them at the same time.
@@ -196,6 +196,75 @@ An omitted or empty read list retains the existing whole-project review behavior
 for ordinary readers. Supply a nonempty list for file-level isolation. External
 runners, contractor mode and OpenCode V2 cannot execute a file-scoped read. Write
 jobs continue to apply their write scope and worktree rules.
+
+### Strict provider routes
+
+Set `CODEX_OPENCODE_PROVIDER_ROUTES` in the Bridge server environment to require
+an operator-approved provider, model, adapter and HTTPS origin. The value is a
+JSON array. For example:
+
+```json
+[
+  {
+    "provider": "service",
+    "model": "review-model",
+    "adapter": "@ai-sdk/openai-compatible",
+    "origin": "https://api.service.example",
+    "apiKeyEnv": "SERVICE_API_KEY"
+  }
+]
+```
+
+The effective OpenCode V1 provider must declare this adapter, the named model
+and an explicit HTTPS `options.baseURL` at the approved origin. Its path becomes
+the Chat Completions API prefix. Embedded URL credentials, query strings and
+fragments are refused. Set `apiKeyEnv` only when the upstream endpoint needs a
+bearer credential. The variable is read by Bridge after route approval. The
+worker receives a temporary credential for the local Bridge gateway. Select
+`scopeContract.modelRequirement` explicitly when more than one primary route is
+approved. With a single primary route, omitting the selection uses the configured
+role model if it matches that route. A dry run checks model selection. A live run also checks
+the effective upstream address and verifies that the worker's effective
+configuration uses the local gateway before submitting the task.
+
+The gateway verifies the model in the request body and uses TLS certificate and
+hostname verification. It stops on every HTTP redirect, including same-origin
+redirects. The operations log records `provider.route_attested` before the task
+starts and `provider.route_transport` after execution. These events contain the
+approved origin and request counts. Credentials, request bodies, URL paths and
+redirect destinations stay out of these events.
+
+This mode supports direct and queued read jobs with concrete `scope.read` files
+in OpenCode 1.18.32. Managed roles with unrestricted `read`, `glob` and `grep`
+permissions can also read the repository with those tools. A read job with
+forbidden paths must enumerate its permitted files in `scope.read`.
+
+Managed writers can run directly or from the queue with `allowedEdits` and a
+Bridge worktree. Set `CODEX_OPENCODE_WORKTREE_MODE=write` or `all` to create one
+for a write job. The worker can use `read`, `glob`, `grep`, `edit` and `write`.
+It inherits the original role's file rules for those tools, applies denies in
+place of interactive prompts, and has no shell or delegation tools. Bridge
+checks the worktree changes against `allowedEdits` and the job's forbidden paths
+before accepting the result.
+
+Manifest-pinned `sanitizedWorkspace` jobs on V1 use the Bridge's pinned reader
+model, even when the policy lists other routes. Include the pinned
+`openai/gpt-5.6-terra` route with a matching operator-configured adapter and HTTPS
+address. The gateway uses only the credential selected by that route.
+
+Other execution routes refuse payload dispatch while the policy is set. Retries
+reuse the job's approved route policy and check the effective configuration again.
+To allow the existing automatic role fallback, mark its exact route with
+`"automaticFallback": true` and include the fallback model in
+`CODEX_OPENCODE_MODEL_ALLOWLIST`. An automatic fallback checks its own effective
+HTTPS address and worker configuration before dispatch. Routes marked for
+automatic fallback do not count as primary routes, and an explicit job model
+pin keeps that model for the entire job.
+The queue binds new jobs to the policy at submission and requires the same policy
+on the executing worker.
+`CODEX_OPENCODE_MODEL_ALLOWLIST` continues to authorize model overrides and is
+separate from the destination policy. Existing configurations opt in by setting
+`CODEX_OPENCODE_PROVIDER_ROUTES`.
 
 The sanitized reader is a separate isolation route. V2 sanitized jobs currently
 return `sanitized_v2_unsupported` before account lookup or worker startup because
