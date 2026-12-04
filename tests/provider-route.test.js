@@ -146,6 +146,37 @@ test("strict writer preflight requires a managed role and a separate Bridge work
   assert.equal((await run({ writerWorktreePlanned: true }, { ...plan, scopeContract: { requiredTools: ["bash"] } })).errorType, "required_tools_unavailable");
 });
 
+test("the sanitized V1 route remains pinned even when more routes are approved", async t => {
+  const key = "CODEX_OPENCODE_PROVIDER_ROUTES";
+  const original = process.env[key];
+  t.after(() => {
+    if (original === undefined) delete process.env[key];
+    else process.env[key] = original;
+  });
+  const agent = "mcp-sanitized-reader";
+  const pinned = { provider: "pinned", model: "fixture", variant: "high", mode: "all" };
+  process.env[key] = JSON.stringify([approved, { ...approved, provider: pinned.provider, model: pinned.model }]);
+  const runtime = createOpenCodeRunRuntime({ CONFIG: { openCodeCliMajor: "1", readOnlyRetryMaxElapsedMs: 1000 },
+    MCP_SANITIZED_READER_AGENT: agent, MCP_SANITIZED_READER_PROFILE: pinned, nowMs: Date.now,
+    timeoutForAgent: () => 1000, maxReadOnlyAgentRetries: 0, isManagedReadOnlyAgent: () => false,
+    allowlistedModelOverride: () => ({ ...approved }), applyModelOverrideToMetadata: (value, override) => override || value,
+    commandShape: () => "opencode", emptyOpenCodeUsage: () => ({}), logEvent: () => {}, mergeHeavyToolCalls: () => [],
+    providerSlotWaitStorage: { getStore: () => null }, runSpawnCommand: () => assert.fail("preflight must not start a worker"),
+  });
+  const root = process.cwd();
+  const plan = { lockType: "read", sanitizedWorkspace: { root } };
+  const run = (lockPlan = plan, metadata = pinned, cwd = root) => runtime.runOpenCodeWithPolicy(agent, "fixture", cwd, true, lockPlan, 1000,
+    { agentMetadata: { ok: true, metadata } });
+  const success = await run();
+  assert.equal(success.exitCode, 0);
+  assert.equal(success.configuredProvider, pinned.provider);
+  assert.equal((await run({ ...plan, scopeContract: { modelRequirement: approved } })).errorType, "provider_route_model_rejected");
+  assert.equal((await run(plan, { ...pinned, variant: "low" })).errorType, "provider_route_model_rejected");
+  assert.equal((await run(plan, pinned, path.resolve(root, ".."))).errorType, "provider_route_runner_unsupported");
+  process.env[key] = JSON.stringify([approved]);
+  assert.equal((await run()).errorType, "provider_route_model_rejected");
+});
+
 test("repository reader retries reattest the original provider route and close each gateway", async t => {
   const key = "CODEX_OPENCODE_PROVIDER_ROUTES";
   const original = process.env[key];

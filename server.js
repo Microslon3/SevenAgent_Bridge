@@ -2157,7 +2157,7 @@ async function safeOpenCodeCommand(args, cwd, timeoutMs = 1000 * 30, { forcePure
     : { stdout: "", stderr: `Isolated OpenCode runtime cleanup failed: ${cleanup.error}`, exitCode: "isolated_runtime_cleanup_failed", isolatedRuntimeRoot: ownedRuntime?.root || "" };
 }
 
-async function createAttestedOpenCodeRuntime({ cwd, agent, metadata, readScope, routedWriter, routes, modelRequirement, signal }) {
+async function createAttestedOpenCodeRuntime({ cwd, agent, metadata, readScope, routedWriter, routedSanitizedReader, routes, modelRequirement, signal }) {
   if (CONFIG.openCodeCliMajor === "2") throw new Error("Attested worker permissions require OpenCode V1 " + SCOPED_OPENCODE_VERSION + ".");
   const timeout = CONFIG.attestationCommandTimeoutMs;
   const version = await safeOpenCodeCommand(["--version"], cwd, timeout, { forcePure: true, runtimeContext: { env: buildOpenCodeEnv() } });
@@ -2179,7 +2179,7 @@ async function createAttestedOpenCodeRuntime({ cwd, agent, metadata, readScope, 
     ? config.provider[metadata.provider] : undefined;
   const route = routes ? attestProviderRoute(routes, metadata, modelRequirement, config) : null;
   let writerPolicy;
-  if (!readScope) {
+  if (!readScope && !routedSanitizedReader) {
     if (!route) throw new Error("Attested repository access requires an approved provider route.");
     const role = await safeOpenCodeCommand(["debug", "agent", agent], cwd, timeout, { forcePure: true, runtimeContext: { env: normal } });
     let rawRole;
@@ -2254,7 +2254,8 @@ async function createAttestedOpenCodeRuntime({ cwd, agent, metadata, readScope, 
           mode: metadata.mode,
           model: workerModel,
           ...(metadata.variant ? { variant: metadata.variant } : {}),
-          prompt: readScope
+          ...(routedSanitizedReader ? { temperature: 0 } : {}),
+          prompt: routedSanitizedReader ? MCP_SANITIZED_READER_PROMPT : readScope
             ? "Read only the files explicitly listed in the task, using the read tool. Report when another file must be added to scope.read."
             : writerPolicy
               ? "Use read, glob, grep, edit and write on the assigned Git worktree. Stay within the task's allowed edits and report verification that requires unavailable tools."
@@ -2279,6 +2280,7 @@ async function createAttestedOpenCodeRuntime({ cwd, agent, metadata, readScope, 
         const outputPattern = path.join(env.XDG_DATA_HOME, "opencode", "tool-output", "*");
         if (readScope) return verifyScopedReader(effective, agent, workerMetadata, patterns, outputPattern);
         if (writerPolicy) return verifyRepositoryWriter(effective, agent, workerMetadata, writerPolicy, outputPattern);
+        if (routedSanitizedReader && (effective.temperature !== 0 || effective.prompt !== MCP_SANITIZED_READER_PROMPT)) return false;
         return verifyRepositoryReader(effective, agent, workerMetadata, outputPattern);
       }
       catch { return false; }
@@ -2590,7 +2592,7 @@ async function loadProjectAgentPolicy(
 
 const { callerPathSpellings, pathSpeller, buildCompactPrompt, dependencyRequestPayloadSchema, DEPENDENCY_ABSENT, parseDependencyRequest, openCodePromptArgument, openCodeRunArgs, OPENCODE_WINDOWS_COMMAND_LINE_LIMIT, OPENCODE_POSIX_ARGUMENT_BYTE_LIMIT, openCodeCommandLineLengthError, commandShape, timeoutForAgent, unboundedTimeoutForAgent, isTimeoutResult, applyRateLimitOutcome, rateLimitPauseReason, classifyResultError, createPhaseClock, PHASE_LABELS, formatPhaseTimings } = createOpenCodeCommandRuntime({ CONFIG, DEFAULT_RETURN_FORMAT, OPENCODE_EXE, defaultBuilderTimeoutMs, defaultContractorOrchestratorTimeoutMs, defaultOrchestratorTimeoutMs, defaultReadOnlyAgentTimeoutMs, defaultWriteAgentTimeoutMs, getOpenCodeWorkerProfile: () => openCodeProfileRuntime.current(), isOrchestratorAgent: (...args) => isOrchestratorAgent(...args), nowMs });
 
-const { runOpenCode, readOnlyResultRetryable, runOpenCodeWithPolicy, readOnlyRetryBudgetExhaustedResult, logOpenCodeResult } = createOpenCodeRunRuntime({ CONFIG, MCP_CONTRACTOR_ORCHESTRATOR_AGENT, OPENCODE_EXE, acquireProviderLease, agentIdleTimeoutForModel, allowlistedModelOverride, applyModelOverrideToMetadata, applyRateLimitOutcome, buildOpenCodeEnv, classifyResultError, clearAgentActivity, combineAbortSignals: (...args) => combineAbortSignals(...args), commandShape, containmentRecord, createIsolatedOpenCodeRuntime, createAttestedOpenCodeRuntime, defaultWriteAgentTimeoutMs, delayWithSignal, detectsOpenCodeFallback, effectiveReadOnlyMetadataError, emptyOpenCodeUsage, getOpenCodeWorkerProfile: () => openCodeProfileRuntime.current(), inspectOpenCodeEventStream: inspectOpenCodeEventStreamWithNativeMetrics, isManagedReadOnlyAgent: (...args) => isManagedReadOnlyAgent(...args), isManagedWriter: agent => WRITE_CAPABLE_AGENTS.has(String(agent).toLowerCase()), isTimeoutResult, logEvent, maxReadOnlyAgentRetries, mergeHeavyToolCalls, modelPauseKeyForMetadata, noteAgentActivity, nowMs, openCodeCommandLineLengthError, openCodeRunArgs, parseDependencyRequest, providerKeyForMetadata, providerSlotWaitStorage, providerSlotWaitingJobs, quarantineProviderLease, quotaGroupProviderKeys, rateLimitPauseReason, readAgentDebugMetadata, readAgentDebugMetadataUncached, reattestAgentMetadata, recordProviderCooldown, recordRateLimitPause, releaseProviderLease, runSpawnCommand, startProviderLeaseHeartbeat, summarizeStderr, timeoutForAgent, verifyExternalPluginPolicy, wipeIsolatedOpenCodeRuntime, externalRunnerSelection: (...args) => externalRunnerSelection(...args), runExternalCli: (...args) => runExternalCli(...args) });
+const { runOpenCode, readOnlyResultRetryable, runOpenCodeWithPolicy, readOnlyRetryBudgetExhaustedResult, logOpenCodeResult } = createOpenCodeRunRuntime({ CONFIG, MCP_CONTRACTOR_ORCHESTRATOR_AGENT, MCP_SANITIZED_READER_AGENT, MCP_SANITIZED_READER_PROFILE, OPENCODE_EXE, acquireProviderLease, agentIdleTimeoutForModel, allowlistedModelOverride, applyModelOverrideToMetadata, applyRateLimitOutcome, buildOpenCodeEnv, classifyResultError, clearAgentActivity, combineAbortSignals: (...args) => combineAbortSignals(...args), commandShape, containmentRecord, createIsolatedOpenCodeRuntime, createAttestedOpenCodeRuntime, defaultWriteAgentTimeoutMs, delayWithSignal, detectsOpenCodeFallback, effectiveReadOnlyMetadataError, emptyOpenCodeUsage, getOpenCodeWorkerProfile: () => openCodeProfileRuntime.current(), inspectOpenCodeEventStream: inspectOpenCodeEventStreamWithNativeMetrics, isManagedReadOnlyAgent: (...args) => isManagedReadOnlyAgent(...args), isManagedWriter: agent => WRITE_CAPABLE_AGENTS.has(String(agent).toLowerCase()), isTimeoutResult, logEvent, maxReadOnlyAgentRetries, mergeHeavyToolCalls, modelPauseKeyForMetadata, noteAgentActivity, nowMs, openCodeCommandLineLengthError, openCodeRunArgs, parseDependencyRequest, providerKeyForMetadata, providerSlotWaitStorage, providerSlotWaitingJobs, quarantineProviderLease, quotaGroupProviderKeys, rateLimitPauseReason, readAgentDebugMetadata, readAgentDebugMetadataUncached, reattestAgentMetadata, recordProviderCooldown, recordRateLimitPause, releaseProviderLease, runSpawnCommand, startProviderLeaseHeartbeat, summarizeStderr, timeoutForAgent, verifyExternalPluginPolicy, wipeIsolatedOpenCodeRuntime, externalRunnerSelection: (...args) => externalRunnerSelection(...args), runExternalCli: (...args) => runExternalCli(...args) });
 // Q-012: codex and agy as external runners; inert unless CODEX_OPENCODE_EXTERNAL_RUNNERS lists one.
 const { externalRunnerName, externalRunnerSelection, externalRunnerStartupProblems, buildRunnerEnv, resolveRunnerExecutable, verifyRunnerExecutable, runExternalCli, externalRunnerStatusLines, captureTargetState, targetStateChanges } = createExternalRunnersRuntime({ acquireProviderLease, activeModelOverrideAllowlist, agentIdleTimeoutForModel, allowlistedModelOverride, classifyResultError, clearAgentActivity, closeDb, combineAbortSignals: (...args) => combineAbortSignals(...args), CONFIG, containmentRecord, DEFAULT_OPENCODE_CONFIG_DIR, effectiveBridgeStateDirectory, isOrchestratorAgent: (...args) => isOrchestratorAgent(...args), isTimeoutResult, logEvent, modelPauseKeyForMetadata, noteAgentActivity, nowMs, OPENCODE_BASE_ENV_KEYS, openCodeCommandLineLengthError, openCodePromptArgument, openLockDb, parseDependencyRequest, parseModelAllowlistEntry, providerKeyForMetadata, providerSlotWaitingJobs, providerSlotWaitStorage, quarantineProviderLease, quotaGroupProviderKeys, rateLimitPauseReason, recordProviderCooldown, recordRateLimitPause, releaseProviderLease, resolveWindowsNodeShim, runCommand, runGitReadOnlyCommand, runSpawnCommand, SENSITIVE_ENV_PATTERN, sha256File, startProviderLeaseHeartbeat, summarizeStderr, USER_HOME_DIR });
 

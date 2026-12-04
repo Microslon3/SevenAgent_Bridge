@@ -109,7 +109,7 @@ Codex                    = final authority (only Codex integrates, only after re
 What this means in practice:
 
 - An agent that edits a file it was not allowed to edit gets its whole result **rejected**.
-- The contract's `read` list only **guides** the agent. It is printed in the agent's prompt and used to decide whether a reader overlaps a writer, but it does not stop an agent from reading other files in the project or worktree. Only edits are enforced. For real read isolation, use a sanitized workspace (`sanitizedWorkspace`, see [REFERENCE.md](REFERENCE.md#sanitized-workspaces)): the agent then runs in a folder that holds only the manifest-pinned files. Even that is a file-level check, not an operating-system sandbox.
+- An ordinary read job on OpenCode 1.18.32 with a nonempty `scope.read` runs in a temporary workspace containing only the listed files. Use `sanitizedWorkspace` for a workspace pinned by a file manifest. [Sanitized workspace reference](REFERENCE.md#sanitized-workspaces)
 - Read-only roles (`planner`, `architect`, `reviewer`, `tester`, `explore`) **cannot edit**, and cannot launch nested agents.
 - Secrets (`.env`, `*.pem`, `*.key`, `secrets/**`) are forbidden by default.
 - Package manifests, lockfiles, schemas and migrations are **serial-only**, so two agents never change them at the same time.
@@ -246,6 +246,11 @@ It inherits the original role's file rules for those tools, applies denies in
 place of interactive prompts, and has no shell or delegation tools. Bridge
 checks the worktree changes against `allowedEdits` and the job's forbidden paths
 before accepting the result.
+
+Manifest-pinned `sanitizedWorkspace` jobs on V1 use the Bridge's pinned reader
+model, even when the policy lists other routes. Include the pinned
+`openai/gpt-5.6-terra` route with a matching operator-configured adapter and HTTPS
+address. The gateway uses only the credential selected by that route.
 
 Other execution routes refuse payload dispatch while the policy is set. Retries
 reuse the job's approved route policy and check the effective configuration again.
