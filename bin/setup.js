@@ -551,16 +551,23 @@ async function runSetup(options, dependencies = {}) {
   let v2Plugin = null;
   let v2SettingsContent = "";
   const isV2 = checked.commands?.openCodeMajor === "2";
+  const readApprovedV2Plugin = async () => {
+    if (!options.v2PluginPackageRoot) throw new Error("OpenCode V2 Gemini requires an explicit --v2-plugin-package-root.");
+    if (!/^[a-f0-9]{64}$/i.test(options.v2PluginTreeSha256 || "")) {
+      throw new Error(`OpenCode V2 Gemini ${OPENCODE_V2_PLUGIN} requires --v2-plugin-tree-sha256 from a reviewed npm prefix.`);
+    }
+    const { inspectV2PluginPackageRoot, verifyApprovedV2PluginTree } = await import("../lib/v2-plugin-package.js");
+    await assertNoLinkedComponents(options.v2PluginPackageRoot);
+    const plugin = await inspectV2PluginPackageRoot(options.v2PluginPackageRoot, OPENCODE_V2_PLUGIN);
+    verifyApprovedV2PluginTree(plugin, options.v2PluginTreeSha256);
+    return plugin;
+  };
   if (projectMode || isV2) {
     const parsed = JSON.parse(managedConfig);
     delete parsed.plugin;
     if (isV2) parsed.plugins = [];
     if (options.profile === "gemini") {
-      const { inspectV2PluginPackageRoot, verifyApprovedV2PluginTree } = await import("../lib/v2-plugin-package.js");
-      if (!options.v2PluginPackageRoot) throw new Error("OpenCode V2 Gemini requires an explicit --v2-plugin-package-root.");
-      await assertNoLinkedComponents(options.v2PluginPackageRoot);
-      v2Plugin = await inspectV2PluginPackageRoot(options.v2PluginPackageRoot, OPENCODE_V2_PLUGIN);
-      verifyApprovedV2PluginTree(v2Plugin, options.v2PluginTreeSha256);
+      v2Plugin = await readApprovedV2Plugin();
       const pluginRelative = path.relative(path.resolve(options.runtimeDir), v2Plugin.root);
       const pluginIsOutsideRuntime = pluginRelative === ".." || pluginRelative.startsWith(`..${path.sep}`) || path.isAbsolute(pluginRelative);
       if (!pluginRelative || !pluginIsOutsideRuntime) {
@@ -749,6 +756,8 @@ async function runSetup(options, dependencies = {}) {
     await assertNoLinkedComponents(file.file);
     if (await optionalText(file.file) !== file.before) throw new Error(`Concurrent edit: ${file.file}; refusing to overwrite it.`);
   }
+  // The approval still applies when the freshly previewed profile is about to be published.
+  if (v2Plugin) await readApprovedV2Plugin();
   if (transactional) {
     if (projectMode) {
       await checkPrivateProjectDirectory(options.base, true);

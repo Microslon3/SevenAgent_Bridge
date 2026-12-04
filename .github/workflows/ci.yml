@@ -153,10 +153,10 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: node --test tests/git-control-hardening.test.js bin/daily-doctor.test.js tests/project-setup.test.js tests/scoped-read.test.js tests/provider-route.test.js tests/sanitized-opencode-auth.test.js bin/builder-model-fallback.test.js
 
-      - name: Verify OpenCode V2 required tool admission
+      - name: Verify OpenCode V2 tools and Gemini package provenance
         env:
           TMPDIR: ${{ runner.temp }}
-        run: node --test tests/opencode-v2.test.js tests/merge-blockers.test.js
+        run: node --test tests/opencode-v2.test.js tests/merge-blockers.test.js tests/setup-v2-gemini.test.js tests/v2-plugin-profile.test.js tests/fresh-healthcheck-v2-plugin.test.js
 
       - name: Verify private stdin and standalone OpenCode launch on Windows
         if: runner.os == 'Windows' && matrix.node == '22.13.0'
