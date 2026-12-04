@@ -281,6 +281,60 @@ native credential isolation and model evidence are not verified there. Regular
 V2 managed jobs remain available. A compatible V1 sanitized reader must be selected
 explicitly; the Bridge never changes routes or accounts automatically.
 
+### Usage budgets
+
+For jobs on an approved OpenCode V1 route, set `scopeContract.usageBudget` to
+limit all attempts in the same logical job. This includes automatic retries,
+manual queue replays, an approved model fallback, and validation repair runs.
+Queue deliveries with the same `idempotencyKey` share one budget in that project.
+Choose any combination of input, output and total tokens, USD microdollars
+and provider attempts. A microdollar is one millionth of a US dollar.
+
+```json
+{
+  "currency": "USD",
+  "limits": { "inputTokens": 16000, "outputTokens": 2000, "totalTokens": 18000, "costMicros": 500000, "attempts": 3 },
+  "reserve": { "totalTokens": 6000, "outputTokens": 1000, "costMicros": 200000 }
+}
+```
+
+Use the same object as `CODEX_OPENCODE_PROJECT_USAGE_BUDGET` to share a budget
+among Bridge clients using the project's SQLite state. The project limit resets
+at midnight UTC. The first configured policy for a day is binding for that day.
+Bridge reserves the available balance before a worker starts. `reserve` can cap
+an individual attempt's reservation. Omitting it reserves the remaining balance
+for each constrained dimension. A positively confirmed run releases its unused
+reserve. A provider request with missing usage evidence retains the unverified
+part of its reserve, and an attempt interrupted before its outcome was recorded
+retains its reservation across restart.
+
+Set `CODEX_OPENCODE_USAGE_TARIFFS` for monetary budgets. A tariff has a `version`
+and `rates` keyed by the exact approved `provider/model`. Rates use microdollars
+per million input or output tokens. Bridge requires a tariff for each model that
+uses a monetary reservation, records positive prices from OpenCode when emitted,
+and otherwise estimates from that tariff. A zero or absent reported price without
+a tariff is recorded as unknown. Budget summaries include failed attempts and
+distinguish reported cost from estimates. Input includes cache counts, and output
+includes reasoning counts, where OpenCode emits those fields.
+
+```json
+{
+  "version": "reviewed-2026-12",
+  "rates": {
+    "service/review-model": { "inputMicrosPerMillion": 600000, "outputMicrosPerMillion": 1200000 }
+  }
+}
+```
+
+For a provider that supports a specific Chat Completions output limit, set the
+approved route's `outputTokenLimitField` to `max_tokens` or `max_completion_tokens`.
+The gateway can also reduce a supported limit already present in the request.
+Bridge stops sending requests when it observes that the budget is spent, and
+reports `usage_budget_exhausted` when no further attempt fits. Token and cost
+enforcement depends on provider usage events. In-flight requests can incur
+charges before those events arrive. Keep provider billing and quota limits in
+place as independent controls.
+
 Talk to Codex like you would talk to a senior engineer. You do not need to name tools; Codex chooses them. Some example prompts:
 
 | You want | Example prompt |

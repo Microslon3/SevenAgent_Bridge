@@ -158,6 +158,11 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: node --test tests/opencode-v2.test.js tests/merge-blockers.test.js tests/setup-v2-gemini.test.js tests/v2-plugin-profile.test.js tests/fresh-healthcheck-v2-plugin.test.js
 
+      - name: Verify durable usage budgets and provider fallback
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: node --test tests/usage-budget.test.js tests/provider-route.test.js
+
       - name: Verify private stdin and standalone OpenCode launch on Windows
         if: runner.os == 'Windows' && matrix.node == '22.13.0'
         env:
