@@ -125,9 +125,6 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: 1.89.0
       CARGO_TARGET_DIR: target/bridge-benchmark
-      TEMP: ${{ runner.temp }}
-      TMP: ${{ runner.temp }}
-      TMPDIR: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -143,6 +140,10 @@ jobs:
         if: runner.os == 'Windows'
       - name: Run matching Node.js and Rust benchmark scenarios
         shell: bash
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TMPDIR: ${{ runner.temp }}
         run: |
           mkdir -p .test-logs
           suffix=""
