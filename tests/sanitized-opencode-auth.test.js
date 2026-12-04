@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -11,7 +11,7 @@ const optIn = { OPENAI_API_KEY: "fixture-environment", DEEPSEEK_API_KEY: "fixtur
   CODEX_OPENCODE_PASSTHROUGH_ENV: "OPENAI_API_KEY,DEEPSEEK_API_KEY", CODEX_OPENCODE_ALLOW_SENSITIVE_ENV: "true" };
 
 async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), "bridge-sanitized-auth-"));
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "bridge-sanitized-auth-")));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const primary = path.join(root, "standard", "opencode");
   const named = path.join(root, "named", "opencode");
@@ -51,6 +51,8 @@ test("missing, ambiguous or unsafe named account files fail before fallback", as
   await assert.rejects(fromNamed(), { errorType: "sanitized_auth_ambiguous" });
   await writeFile(auth, JSON.stringify({ openai: { type: "unsupported", secret: "fixture-unusable" } }));
   await assert.rejects(fromNamed(), error => error.errorType === "sanitized_auth_unusable" && !error.message.includes("fixture-unusable"));
+  await writeFile(auth, Buffer.concat([Buffer.from('{"openai":{"type":"api","key":"'), Buffer.from([0xff]), Buffer.from('"}}')]));
+  await assert.rejects(fromNamed(), { errorType: "sanitized_auth_unusable" });
   await rm(auth);
   try { await symlink(target, auth, "file"); }
   catch (error) { if (error.code === "EPERM") return; throw error; }
@@ -105,4 +107,35 @@ test("sanitized V1 child environment carries one selected profile and no ambient
     assert.equal(child.DEEPSEEK_API_KEY, undefined);
     assert.equal(child.OPENCODE_AUTH_CONTENT, undefined);
   } finally { assert.equal((await internals.wipeIsolatedOpenCodeRuntime(runtime.root)).ok, true); }
+});
+
+test("the unsupported sanitized V2 path refuses before reading any authorization file", async t => {
+  const { primary } = await fixture(t);
+  const root = path.dirname(path.dirname(primary));
+  await writeFile(path.join(primary, "auth.json"), JSON.stringify({ openai: api("v2-fixture-never-read") }));
+  const source = `
+    import assert from "node:assert/strict";
+    import fs from "node:fs";
+    import path from "node:path";
+    import { syncBuiltinESMExports } from "node:module";
+    let reads = 0;
+    for (const key of ["open", "lstat", "readFile"]) {
+      const original = fs.promises[key];
+      fs.promises[key] = (file, ...args) => {
+        if (typeof file === "string" && path.basename(file) === "auth.json") reads++;
+        return original(file, ...args);
+      };
+    }
+    syncBuiltinESMExports();
+    const { __selfTest: { internals } } = await import(${JSON.stringify(new URL("../server.js", import.meta.url).href)});
+    await assert.rejects(internals.createIsolatedOpenCodeRuntime({ requireAuth: true }), { errorType: "sanitized_v2_unsupported" });
+    assert.equal(reads, 0);
+  `;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+    env: { ...process.env, CODEX_OPENCODE_CLI_MAJOR: "2", CODEX_OPENCODE_STATE_DIR: path.join(root, "state"),
+      XDG_DATA_HOME: path.dirname(primary), XDG_CONFIG_HOME: path.join(root, "config") },
+    encoding: "utf8", windowsHide: true, timeout: 15_000,
+  });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  assert.doesNotMatch(result.stdout + result.stderr, /v2-fixture-never-read/);
 });

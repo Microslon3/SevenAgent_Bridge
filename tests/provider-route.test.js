@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -320,7 +321,30 @@ test("the gateway checks authentication and wire model before any upstream activ
 
 test("the credential is selected only for an attested route and is never part of policy diagnostics", async () => {
   const route = attestProviderRoute(asPolicy({ ...approved, apiKeyEnv: "PROVIDER_TOKEN" }), approved, null, config);
-  await assert.rejects(startProviderRouteGateway(route, () => ""), { errorType: "provider_route_credential_missing" });
+  await assert.rejects(startProviderRouteGateway(route, { readEnv: () => "" }), { errorType: "provider_route_credential_missing" });
+});
+
+test("sanitized strict routes check the selected profile before reading a bearer credential", async t => {
+  const reads = [];
+  const readEnv = name => { reads.push(name); return "fixture-selected-bearer"; };
+  const defaultRoute = attestProviderRoute(asPolicy({ ...approved, apiKeyEnv: "DEFAULT_FIXTURE_KEY" }), approved, null, config);
+  const named = { ...approved, apiKeyEnv: "FIXTURE_PROFILE_KEY", apiKeyProfile: "profile-a" };
+  const namedRoute = attestProviderRoute(asPolicy(named), approved, null, config);
+  const checkNamed = profileId => ({ readEnv, profileId, requireSelectedAccount: true });
+  await assert.rejects(startProviderRouteGateway(defaultRoute, checkNamed("profile-a")), { errorType: "sanitized_auth_profile_mismatch" });
+  await assert.rejects(startProviderRouteGateway(namedRoute, checkNamed("profile-b")), { errorType: "sanitized_auth_profile_mismatch" });
+  await assert.rejects(startProviderRouteGateway(namedRoute, { readEnv }), { errorType: "provider_route_credential_profile_mismatch" });
+  const uncheckedRoute = attestProviderRoute(asPolicy(approved), approved, null, config);
+  await assert.rejects(startProviderRouteGateway(uncheckedRoute, checkNamed("")), { errorType: "sanitized_auth_missing" });
+  assert.deepEqual(reads, []);
+  const gateway = await startProviderRouteGateway(namedRoute, checkNamed("profile-a"));
+  t.after(() => gateway.close());
+  assert.deepEqual(reads, ["FIXTURE_PROFILE_KEY"]);
+  assert.doesNotMatch(JSON.stringify(gateway.evidence()), /fixture-selected-bearer|FIXTURE_PROFILE_KEY|profile-a/);
+  assert.throws(() => asPolicy({ ...approved, apiKeyProfile: "profile-a" }), { errorType: "provider_route_policy_invalid" });
+  const queued = bindProviderRoutePolicy(JSON.stringify([named]));
+  assert.throws(() => bindProviderRoutePolicy(JSON.stringify([{ ...named, apiKeyProfile: "profile-b" }]), queued),
+    { errorType: "provider_route_policy_changed" });
 });
 
 test("worker attestation pins both default models and the local gateway transport", () => {
@@ -371,7 +395,7 @@ test("transport forwards only approved requests and stops after a redirect", asy
     });
     return upstream;
   };
-  const gateway = await startProviderRouteGateway(route, () => "fixture-upstream-auth", request);
+  const gateway = await startProviderRouteGateway(route, { readEnv: () => "fixture-upstream-auth", request });
   t.after(() => gateway.close());
   const post = () => fetch(`${gateway.baseURL}/chat/completions`, { method: "POST",
     headers: { authorization: `Bearer ${gateway.token}` }, body: JSON.stringify({ model: approved.model, messages: [] }) });
@@ -407,6 +431,8 @@ test("queued jobs refuse a missing or changed worker route policy", () => {
   const initial = JSON.stringify([approved, { ...approved, model: "another" }]);
   const pin = bindProviderRoutePolicy(initial);
   assert.match(pin, /^[a-f0-9]{64}$/);
+  const previousShape = ["another", approved.model].map(model => [approved.provider, model, approved.adapter, approved.origin, "", false]);
+  assert.equal(pin, createHash("sha256").update(JSON.stringify(previousShape)).digest("hex"));
   assert.equal(bindProviderRoutePolicy(JSON.stringify([{ ...approved, model: "another" }, approved]), pin), pin);
   assert.throws(() => bindProviderRoutePolicy(undefined, pin), { errorType: "provider_route_policy_changed" });
   assert.throws(() => bindProviderRoutePolicy(JSON.stringify([approved]), pin), { errorType: "provider_route_policy_changed" });
