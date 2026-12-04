@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use rusqlite::{Connection, named_params, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{lock_snapshot::MAX_SAFE_INTEGER, queue_transaction::apply};
+use crate::queue_transaction::{MAX_SAFE_INTEGER, apply};
 
 /// Prepared recovery changes, with their observed durable ownership fields.
 #[derive(Deserialize)]

@@ -476,3 +476,56 @@ test("unsafe relative paths cannot acquire a lock or publish a run", async t => 
     finally { f.close(); }
   }
 });
+
+test("the Node heartbeat rolls back a partial renewal after one owned path is lost", async () => {
+  const f = lockFixture();
+  try {
+    const acquired = await f.acquire({ paths: ["src/a.txt", "src/b.txt"] });
+    assert.ok(acquired.ok);
+    const stop = f.runtime().startHardLockHeartbeat(acquired.lock, 90_000);
+    try {
+      f.db.prepare("DELETE FROM locks WHERE run_id = ? AND normalized_path = ?").run(acquired.lock.id, "src/b.txt");
+      const [before] = f.rows();
+      assert.equal(await stop.pulse(), false);
+      assert.equal(stop.assertOwned()?.errorType, "write_lock_ownership_lost");
+      assert.deepEqual(f.rows(), [before]);
+    } finally { await stop(); }
+  } finally { f.close(); }
+});
+
+test("the Node heartbeat refuses a late write after opening the database crosses its fence", async t => {
+  const f = lockFixture();
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  try {
+    const acquired = await f.acquire({ paths: ["src/a.txt"], ttlMs: 1_000 });
+    assert.ok(acquired.ok);
+    const stop = f.runtime().startHardLockHeartbeat(acquired.lock, 1_000, { intervalMs: 100 });
+    try {
+      const [before] = f.rows();
+      const hold = f.holdNextOpen();
+      const pulse = stop.pulse();
+      await hold.started;
+      now = acquired.lock.expiresAt - 50;
+      hold.release();
+      assert.equal(await pulse, false);
+      assert.equal(stop.assertOwned()?.errorType, "write_lock_ownership_lost");
+      assert.deepEqual(f.rows(), [before]);
+    } finally { await stop(); }
+  } finally { f.close(); }
+});
+
+test("the Node lock listing rolls back expiry, run updates and queue cleanup together", async () => {
+  const f = lockFixture();
+  try {
+    const acquired = await f.acquire({ paths: ["src/a.txt"] });
+    assert.ok(acquired.ok);
+    f.db.prepare("UPDATE locks SET expires_at = 1 WHERE run_id = ?").run(acquired.lock.id);
+    f.db.prepare("INSERT INTO queue_job_locks VALUES (?, 'fixture-job', 'fixture-generation')").run(acquired.lock.id);
+    f.db.exec("CREATE TRIGGER reject_expiry BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT, 'fixture expiry failure'); END");
+    await assert.rejects(f.runtime().listLocks(f.root), /fixture expiry failure/);
+    assert.equal(f.rows().length, 1);
+    assert.equal(f.db.prepare("SELECT status FROM runs WHERE run_id = ?").get(acquired.lock.id).status, "running");
+    assert.ok(f.db.prepare("SELECT 1 FROM queue_job_locks WHERE lock_id = ?").get(acquired.lock.id));
+  } finally { f.close(); }
+});

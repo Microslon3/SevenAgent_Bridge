@@ -301,12 +301,62 @@ for (const size of [0, 7, 33]) test(`malformed ${size}-byte racing winner is ref
   assert.deepEqual(await native.readFile(keyPath(root)), bytes); await noTemporary(root);
 });
 
+for (const source of ["existing", "concurrent winner"]) test(`${source} key must match the opened file identity before reading`, async () => {
+  const root = await fixture("key-handle-identity"), file = keyPath(root), key = Buffer.alloc(32, 71);
+  const crypto = runtime(root);
+  let closed = false;
+  if (source === "existing") await native.writeFile(file, key, { mode: 0o600 });
+  await seams({
+    link: async (temporary, destination) => {
+      assert.equal(source, "concurrent winner");
+      await native.writeFile(destination, key, { flag: "wx", mode: 0o600 });
+      return native.link(temporary, destination);
+    },
+    open: async (entry, ...args) => {
+      const handle = await native.open(entry, ...args);
+      if (entry !== file) return handle;
+      const stat = handle.stat.bind(handle), close = handle.close.bind(handle);
+      handle.stat = async (...options) => {
+        const info = await stat(...options);
+        info.ino += 1n;
+        return info;
+      };
+      handle.read = async () => assert.fail("An unverified key handle must not be read.");
+      handle.readFile = handle.read;
+      handle.close = async () => { await close(); closed = true; };
+      return handle;
+    },
+  }, async () => {
+    await assert.rejects(crypto.queueRequestKey(), /key identity changed/i);
+  });
+  assert.equal(closed, true);
+  assert.deepEqual(await crypto.queueRequestKey(), key);
+  await noTemporary(root);
+});
+
+test("envelopes with invalid nonce or tag sizes are rejected before key access", async () => {
+  const root = await fixture("envelope-bounds"), crypto = runtime(root);
+  const envelope = { v: 1, alg: "aes-256-gcm", iv: Buffer.alloc(12).toString("base64"), tag: Buffer.alloc(16).toString("base64"), ciphertext: "AA==" };
+  for (const [field, size] of [["iv", 11], ["iv", 13], ["tag", 4], ["tag", 15]]) {
+    const invalid = JSON.stringify({ ...envelope, [field]: Buffer.alloc(size).toString("base64") });
+    await assert.rejects(crypto.decryptQueueRequest(invalid, "synthetic-job"), /Invalid queue request envelope bounds/);
+    await assert.rejects(crypto.decryptIntegrationJournalBytes(invalid, "synthetic-journal"), /Invalid integration journal envelope bounds/);
+  }
+  await noFinal(root);
+});
+
 test("valid existing key and queue/journal envelopes remain compatible and authenticated", async () => {
   const root = await fixture("compatibility"), key = Buffer.alloc(32, 72);
   await native.writeFile(keyPath(root), key, { mode: 0o600 });
   const first = runtime(root), second = runtime(root);
   assert.deepEqual(await first.queueRequestKey(), key);
   const request = { synthetic: "stable payload", empty: "" }, aad = "stable-job";
+  const bytes = Buffer.from([0, 255, 13, 10, 128, 65]);
+  // Fixed v1 records produced with the previous writer's AES-GCM settings and a synthetic key.
+  const legacyQueue = '{"v":1,"alg":"aes-256-gcm","iv":"BQUFBQUFBQUFBQUF","tag":"ZiHG3KeYNyluMraQD7G/Sg==","ciphertext":"L8OZHWH7yBNa+wJN/SYfkpkzCBc9KV5bEyFw9CcEpocZoK1CXY8bamk="}';
+  const legacyJournal = '{"v":1,"alg":"aes-256-gcm","iv":"BgYGBgYGBgYGBgYG","tag":"NWkmBYcvB5+c3hJhkY9/Rg==","ciphertext":"918ypXQh"}';
+  assert.deepEqual(await second.decryptQueueRequest(legacyQueue, aad), request);
+  assert.deepEqual(await second.decryptIntegrationJournalBytes(legacyJournal, "journal-aad"), bytes);
   const envelope = await first.encryptQueueRequest(request, aad), parsed = JSON.parse(envelope);
   assert.deepEqual(Object.keys(parsed), ["v", "alg", "iv", "tag", "ciphertext"]);
   assert.equal(parsed.v, 1); assert.equal(parsed.alg, "aes-256-gcm");
@@ -315,7 +365,7 @@ test("valid existing key and queue/journal envelopes remain compatible and authe
   await assert.rejects(second.decryptQueueRequest(envelope, "wrong-job"));
   const changed = Buffer.from(parsed.ciphertext, "base64"); changed[0] ^= 1;
   await assert.rejects(second.decryptQueueRequest(JSON.stringify({ ...parsed, ciphertext: changed.toString("base64") }), aad));
-  const bytes = Buffer.from([0, 255, 13, 10, 128, 65]), journal = await first.encryptIntegrationJournalBytes(bytes, "journal-aad");
+  const journal = await first.encryptIntegrationJournalBytes(bytes, "journal-aad");
   assert.deepEqual(await second.decryptIntegrationJournalBytes(journal, "journal-aad"), bytes);
   await assert.rejects(second.decryptIntegrationJournalBytes(journal, "wrong-journal"));
   assert.deepEqual(await native.readFile(keyPath(root)), key); await noTemporary(root);

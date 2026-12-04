@@ -175,6 +175,28 @@ missing, denied or unverified tool; it never enables one automatically. MCP tool
 flags alone do not establish connected tools. External CLI routes currently have
 no attested tool inventory and refuse nonempty required-tool contracts.
 
+### File-scoped read-only jobs
+
+A nonempty `scopeContract.scope.read` (or its `scopeContract.read` shorthand)
+limits ordinary read-only jobs to the listed files. Use concrete repository-relative
+file paths, such as `src/parser.js`. Bridge copies the current working tree bytes,
+including uncommitted changes, into an isolated workspace with its own empty Git
+metadata. It rejects missing files, directories, patterns, symbolic links,
+junctions, hard links and project instruction files. A read scope conflicting with
+a forbidden path is rejected before the worker starts.
+
+The supported worker is OpenCode 1.18.32. Before launch, Bridge checks that its
+effective file policy denies by default and allows the listed files through
+`read`. Shell, Git tools, search, delegation, skills and external tools are
+unavailable in this mode. Request additional file paths explicitly when needed.
+The boundary covers model tool access in the verified OpenCode version and relies
+on the locally trusted executable and provider adapter.
+
+An omitted or empty read list retains the existing whole-project review behavior
+for ordinary readers. Supply a nonempty list for file-level isolation. External
+runners, contractor mode and OpenCode V2 cannot execute a file-scoped read. Write
+jobs continue to apply their write scope and worktree rules.
+
 The sanitized reader is a separate isolation route. V2 sanitized jobs currently
 return `sanitized_v2_unsupported` before account lookup or worker startup because
 native credential isolation and model evidence are not verified there. Regular
@@ -507,6 +529,24 @@ Run all of these from `<bridge-dir>`, your clone of the bridge repository (place
 | `npm run incidents` (`-- --days 30`) | Groups the operations log (below) by event and error type, newest problems first, with the latest `summary` of each group, and prints a draft `log.md` row for each recurring one. Also warns when OpenCode's own database has grown too large. | **Weekly**, and after a bad day |
 | `npm run faults` (`-- --prompt`, `--json`, `--days 30`) | Lists the faults of the bridge itself (below), grouped, with the file and function of each. `--prompt` prints a ready task for your coding assistant. | When `doctor` reports faults, or after a crash |
 | `npm run release:activate -- --prune` | Runs a normal release, then deletes old releases and config backups. It keeps the active release, the previous one, and the two newest backups. | When releases pile up |
+
+Git is selected at Bridge or CLI startup. Bridge uses Git for Windows from a standard Program Files installation, or Git from a standard Linux or macOS installation directory. For a portable or custom installation, set `CODEX_OPENCODE_GIT_EXECUTABLE` to the absolute path of `git.exe` on Windows or the Git executable on Linux or macOS. Setup records the selected path in the client configuration. Set the same variable in the shell when running the doctor or housekeeping CLI against a custom installation. Restart Bridge after moving or upgrading Git. If the configured path changed, update the client configuration or rerun setup with the new path.
+
+The doctor reports Git as unavailable when it cannot read the repository safely, including when local Git controls prevent admission or the time or output limit is reached. For admitted repositories, the status includes untracked files even if local Git configuration hides them.
+
+### OpenCode V2 Gemini package approval
+
+V2 Gemini setup needs an approved npm prefix and its SHA-256 tree digest.
+Provide the directory with the --v2-plugin-package-root option and the
+digest with --v2-plugin-tree-sha256. The tree digest also covers the
+package-lock.json bytes. Get it from a separately reviewed installation
+of the pinned plugin and dependencies for the intended platform.
+A digest calculated from the same unreviewed prefix establishes its
+current bytes and supplies no independent approval.
+
+For an existing V2 Gemini profile, rerun setup in dry-run mode with the
+approved digest and the current package prefix. Setup checks the tree
+before planning activation and preserves the existing login paths.
 
 **Operations log.** Every error you can hit is written, with credentials already redacted, to `<state-dir>\logs\bridge-YYYY-MM-DD.jsonl` (default state dir `%USERPROFILE%\.codex\codex-opencode-mcp`), one JSON line each with a readable `summary` (at most 400 characters):
 

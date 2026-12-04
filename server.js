@@ -21,7 +21,13 @@ import { runBuilderModelFallback, sumOpenCodeUsage } from "./bin/builder-model-f
 import { resolvePluginManifestEntryPath } from "./bin/plugin-manifest-paths.js";
 import { libDigest, libPinError } from "./bin/lib-digest.js";
 import { LIKELY_SECRET_PATTERNS, redactLikelySecrets, redactSensitiveText, patchLikelySecretLines, sanitizePersistedValue, sanitizeLogValue, failureSummary } from "./lib/redaction.js";
-import { gitIndexHasGitlinks, gitOutputPath, readGitControlFile } from "./lib/git-control.js";
+import { buildTrustedGitEnv as sharedTrustedGitEnv, gitControlDirectories as sharedGitControlDirectories,
+  gitOutputPath, gitSubcommandIndex, inspectGitControls, NULL_GIT_CONFIG_PATH, readGitControlFile,
+  readUserLineEndingGitConfig, sanitizedLineEndingGitConfig, trustedGitArgs as sharedTrustedGitArgs } from "./lib/git-control.js";
+import { isGitExecutable } from "./lib/git-executable.js";
+import { checkPrivateProjectDirectory } from "./lib/state/project-paths.js";
+import { runTrustedGit } from "./lib/git-control.js";
+import { SCOPED_OPENCODE_VERSION, projectReadScope, scopedReadPolicy, verifyScopedReader } from "./lib/scoped-read.js";
 import { binaryTextFilesInPatch, patchFileEntries, diffStatFromPatch, createNativeGitPatchInspector } from "./lib/git-patch.js";
 import { createNativeCoreRunner } from "./lib/native-core.js";
 import { createBridgeConfig } from "./lib/config.js";
@@ -198,6 +204,7 @@ import { createProviderQuarantineRuntime } from "./lib/provider-quarantine.js";
 import { createReleaseIntegrityRuntime } from "./lib/release-integrity.js";
 import { createExternalRunnersRuntime } from "./lib/external-runners.js";
 import { createOpenCodeProfileRuntime, resolveOpenCodeProfile, resolveOpenCodeSkillPaths } from "./lib/opencode-profiles.js";
+import { selectSanitizedOpenCodeAuth } from "./lib/sanitized-opencode-auth.js";
 import { captureWorkerProfileBinding, verifyWorkerProfileBinding } from "./lib/worker-profile-binding.js";
 
 const execFileAsync = promisify(execFile);
@@ -912,12 +919,12 @@ const OPENCODE_BASE_ENV_KEYS = new Set([
 ]);
 const SENSITIVE_ENV_PATTERN = /(?:api[-_]?key|access[-_]?token|auth|credential|password|secret|token|private[-_]?key|(?:^|_)pat(?:$|_))/i;
 
-function buildOpenCodeEnv(extra = {}) {
+function buildOpenCodeEnv(extra = {}, { sanitized = false } = {}) {
   // Sanitized readers receive a fresh empty home/config; ordinary profile jobs inherit the
   // operator's shared OpenCode config/cache and one selected auth data home.
   const activeProfile = extra.HOME ? null : openCodeProfileRuntime.current();
   const passthrough = new Set(
-    String(process.env.CODEX_OPENCODE_PASSTHROUGH_ENV || "")
+    String(sanitized ? "" : process.env.CODEX_OPENCODE_PASSTHROUGH_ENV || "")
       .split(",")
       .map((name) => name.trim())
       .filter(Boolean)
@@ -995,29 +1002,12 @@ function buildOpenCodeEnv(extra = {}) {
   return env;
 }
 
-async function readOpenCodeAuthContentForIsolatedRuntime() {
-  const authPath = path.join(DEFAULT_OPENCODE_DATA_DIR, "auth.json");
-  try {
-    const authStat = await stat(authPath);
-    if (!authStat.isFile() || authStat.size > 1024 * 1024) {
-      throw new Error("OpenCode auth.json is not a bounded regular file.");
-    }
-    const content = await readFile(authPath, "utf8");
-    const parsed = JSON.parse(content);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("OpenCode auth.json must contain a JSON object.");
-    }
-    return content;
-  } catch (error) {
-    if (error?.code === "ENOENT") return "";
-    throw error;
-  }
-}
-
-async function createIsolatedOpenCodeRuntime() {
+async function createIsolatedOpenCodeRuntime({ requireAuth = false } = {}) {
   if (CONFIG.openCodeCliMajor === "2") {
     throw Object.assign(new Error("Sanitized OpenCode V2 execution is unsupported: native credential isolation and runtime model evidence are not attested. Use an explicitly configured compatible V1 sanitized reader; no credentials were read or copied."), { errorType: "sanitized_v2_unsupported" });
   }
+  const authEnv = requireAuth ? await selectSanitizedOpenCodeAuth({ provider: MCP_SANITIZED_READER_PROFILE.provider,
+    defaultDataDir: DEFAULT_OPENCODE_DATA_DIR, profile: openCodeProfileRuntime.current(), env: process.env }) : {};
   const root = await mkdtemp(path.join(tmpdir(), `codex-opencode-sanitized-${process.pid}-`));
   try {
     const home = path.join(root, "home");
@@ -1042,7 +1032,7 @@ async function createIsolatedOpenCodeRuntime() {
       TEMP: temporaryHome,
       TMP: temporaryHome,
       TMPDIR: temporaryHome,
-    });
+    }, { sanitized: true });
     env.OPENCODE_DB = ":memory:";
     env.OPENCODE_DISABLE_CHANNEL_DB = "true";
     env.OPENCODE_DISABLE_PROJECT_CONFIG = "true";
@@ -1085,9 +1075,7 @@ async function createIsolatedOpenCodeRuntime() {
         },
       },
     });
-    const authContent = await readOpenCodeAuthContentForIsolatedRuntime();
-    if (authContent) env.OPENCODE_AUTH_CONTENT = authContent;
-    return { root, env };
+    return { root, env, authEnv };
   } catch (error) {
     await rm(root, { recursive: true, force: true }).catch(() => {});
     throw error;
@@ -1167,76 +1155,6 @@ function buildValidationEnv(extra = {}) {
   return env;
 }
 
-const TRUSTED_GIT_EXTRA_ENV_KEYS = new Set([
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_CEILING_DIRECTORIES",
-  "GIT_DIR",
-  "GIT_INDEX_FILE",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_WORK_TREE",
-]);
-
-function isGitExecutable(command) {
-  const executable = path.basename(String(command || "")).toLowerCase();
-  return executable === "git" || executable === "git.exe";
-}
-
-// Bridge-owned Git drops the operator's system and global config (GIT_CONFIG_NOSYSTEM,
-// GIT_CONFIG_GLOBAL=NUL). That also dropped Git for Windows' system core.autocrlf=true: a
-// clean CRLF checkout looked modified to bridge Git after a timestamp-only change, bridge
-// worktrees were checked out with LF, and the integration apply saw every CRLF target file as
-// "needs update". The line-ending keys are read once, with the operator's plain environment,
-// from the system and global levels, and handed to bridge Git as its *global* config file.
-// A repository-local value (the self-test repositories and this repository set
-// core.autocrlf=false) therefore still wins exactly as it does for the operator's Git; a
-// `-c`/GIT_CONFIG_COUNT override would have beaten it. Only these keys with these literal
-// values are carried; any other value counts as unset. core.symlinks is carried for the
-// same reason: Git for Windows sets it in the system config, and it decides whether a
-// 120000 entry is checked out as a symlink or as a plain file.
-const USER_LINE_ENDING_GIT_CONFIG_KEYS = new Map([
-  ["core.autocrlf", /^(?:true|false|input)$/],
-  ["core.eol", /^(?:lf|crlf|native)$/],
-  ["core.safecrlf", /^(?:true|false|warn)$/],
-  ["core.symlinks", /^(?:true|false)$/],
-]);
-const NULL_GIT_CONFIG_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
-
-// These reads run at import, before the transport connects, so they count against the client's
-// 30 s MCP startup deadline. Two sequential 15 s reads could use all of it; the levels are now
-// read together under one short bound (worst case 10 s).
-const USER_GIT_CONFIG_READ_TIMEOUT_MS = 1000 * 10;
-
-async function readUserLineEndingGitConfig({ execFile = execFileAsync } = {}) {
-  const values = new Map();
-  const readLevel = async (scope) => {
-    try {
-      const { stdout } = await execFile("git", ["config", scope, "--includes", "--get-regexp", "^core\\.(autocrlf|eol|safecrlf|symlinks)$"], {
-        cwd: tmpdir(),
-        shell: false,
-        timeout: USER_GIT_CONFIG_READ_TIMEOUT_MS,
-        maxBuffer: 64 * 1024,
-        windowsHide: true,
-        env: process.env,
-      });
-      return String(stdout || "");
-    } catch (error) {
-      // Exit 1 means no key is set at that level; a missing git leaves Git's defaults.
-      return String(error?.stdout || "");
-    }
-  };
-  // Later levels win, as in Git: global overrides system, whichever read finishes first.
-  for (const stdout of await Promise.all(["--system", "--global"].map(readLevel))) {
-    for (const line of stdout.split(/\r?\n/)) {
-      const match = /^(\S+)\s+(.+)$/.exec(line.trim());
-      if (!match) continue;
-      const key = match[1].toLowerCase();
-      const value = match[2].trim().toLowerCase();
-      if (USER_LINE_ENDING_GIT_CONFIG_KEYS.get(key)?.test(value)) values.set(key, value);
-    }
-  }
-  return values;
-}
-
 // Written lazily, on the first Git process of a state directory, never at module import:
 // tests (and embedders) import this file first and only afterwards point
 // hooks.stateDirectoryOverride at a scratch directory, so an import-time write landed in the
@@ -1244,8 +1162,7 @@ async function readUserLineEndingGitConfig({ execFile = execFileAsync } = {}) {
 // few bytes and is written once per state directory.
 function writeUserLineEndingGitConfigFile(values, directory) {
   if (!values.size) return NULL_GIT_CONFIG_PATH;
-  const content = `[core]\n${[...values].sort(([left], [right]) => left.localeCompare(right))
-    .map(([key, value]) => `\t${key.slice("core.".length)} = ${value}\n`).join("")}`;
+  const content = sanitizedLineEndingGitConfig(values);
   // Content-addressed in the operator-private state directory, so concurrent bridge
   // processes write identical bytes and a shared temporary directory is never trusted.
   const file = path.join(directory, `git-line-endings-${createHash("sha256").update(content).digest("hex").slice(0, 16)}.gitconfig`);
@@ -1285,116 +1202,20 @@ function bridgeGitGlobalConfigPath() {
   return file;
 }
 
-// Enforced on every bridge Git process, as GIT_CONFIG_COUNT entries and as `-c` options.
-// log.showSignature/gpg.* keep a repository-local gpg.program from running inside bridge
-// `git log` (readOnlyHeadMove ran one); core.pager is never a repository program.
-const TRUSTED_GIT_ENFORCED_CONFIG = [
-  ["core.hooksPath", DISABLED_GIT_HOOKS_PATH],
-  ["core.fsmonitor", "false"],
-  ["core.untrackedCache", "false"],
-  ["submodule.recurse", "false"],
-  ["credential.helper", ""],
-  ["diff.external", ""],
-  // Bridge-owned Git ignores global config, so opt into long paths explicitly:
-  // generated worktree roots plus repository-relative paths routinely exceed MAX_PATH.
-  ...(process.platform === "win32" ? [["core.longpaths", "true"]] : []),
-  ["log.showSignature", "false"],
-  ["gpg.program", ""],
-  ["gpg.ssh.program", ""],
-  ["gpg.x509.program", ""],
-  ["core.pager", "cat"],
-];
-
 function buildTrustedGitEnv(extra = null) {
-  const env = buildValidationEnv();
-  for (const key of TRUSTED_GIT_EXTRA_ENV_KEYS) {
-    if (extra && extra[key] !== undefined) env[key] = extra[key];
-  }
-  env.GIT_CONFIG_NOSYSTEM = "1";
-  env.GIT_CONFIG_GLOBAL = bridgeGitGlobalConfigPath();
-  env.GIT_TERMINAL_PROMPT = "0";
-  env.GIT_NO_LAZY_FETCH = "1";
-  env.GIT_ALLOW_PROTOCOL = ""; // Bridge-owned Git never requires a repository transport.
-  env.GCM_INTERACTIVE = "Never";
-  // Paths the bridge passes to git are file names (app/[slug]/page.tsx), never patterns; as
-  // glob pathspecs `git add -N -- app/[slug]/page.tsx` would also match app/s/page.tsx.
-  env.GIT_LITERAL_PATHSPECS = "1";
-  delete env.GIT_ASKPASS;
-  delete env.SSH_ASKPASS;
-  for (const key of Object.keys(env)) {
-    if (/^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(key)) delete env[key];
-  }
-  TRUSTED_GIT_ENFORCED_CONFIG.forEach(([key, value], index) => {
-    env[`GIT_CONFIG_KEY_${index}`] = key;
-    env[`GIT_CONFIG_VALUE_${index}`] = value;
-  });
-  env.GIT_CONFIG_COUNT = String(TRUSTED_GIT_ENFORCED_CONFIG.length);
-  return env;
-}
-
-function gitSubcommandIndex(args) {
-  const pairedOptions = new Set(["-c", "-C", "--config-env", "--exec-path", "--git-dir", "--namespace", "--super-prefix", "--work-tree"]);
-  let index = 0;
-  while (index < args.length && args[index].startsWith("-")) {
-    index += pairedOptions.has(args[index]) ? 2 : 1;
-  }
-  return index;
+  return sharedTrustedGitEnv(extra, { globalConfigPath: bridgeGitGlobalConfigPath(), hooksPath: DISABLED_GIT_HOOKS_PATH });
 }
 
 function trustedGitArgs(args = []) {
-  const trusted = [...args];
-  const subcommandIndex = gitSubcommandIndex(args);
-  if (subcommandIndex >= trusted.length) return trusted;
-  const enforcedConfig = [
-    ...TRUSTED_GIT_ENFORCED_CONFIG.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
-    "-c", "core.quotePath=false",
-  ];
-  trusted.splice(subcommandIndex, 0, ...enforcedConfig);
-  const actualSubcommandIndex = subcommandIndex + enforcedConfig.length;
-  if (trusted[actualSubcommandIndex] === "diff") {
-    if (!trusted.includes("--no-ext-diff")) trusted.splice(actualSubcommandIndex + 1, 0, "--no-ext-diff");
-    if (!trusted.includes("--no-textconv")) trusted.splice(actualSubcommandIndex + 1, 0, "--no-textconv");
-  }
-  return trusted;
+  return sharedTrustedGitArgs(args, DISABLED_GIT_HOOKS_PATH);
 }
 
-// Delegate repository discovery to Git. In particular, .git can be a pointer to a
-// separate admin directory and commondir can itself be relative to that directory.
-async function gitControlDirectories(cwd, env, prefix = []) {
-  const query = async args => {
-    const result = await runCommand("git", [...prefix, "rev-parse", ...args], cwd, 15_000, env);
-    const directory = gitOutputPath(result.stdout);
-    if (result.exitCode !== 0 || !path.isAbsolute(directory)) throw new Error("Could not locate Git administrative directory.");
-    return directory;
-  };
-  const [gitDir, commonDir] = await Promise.all([
-    query(["--absolute-git-dir"]), query(["--path-format=absolute", "--git-common-dir"]),
-  ]);
-  return { gitDir, commonDir };
+function runAdmissionGit(args, cwd, timeoutMs, env) {
+  return runCommand("git", args, cwd, timeoutMs, env);
 }
 
-// Files under the common .git/ directory that Git honours but that no patch ever shows:
-// info/attributes sets filter, diff, merge, eol and text attributes for every path (the file
-// counterpart of the core.attributesfile key refused below), and objects/info/alternates adds
-// another directory to the object store. A line that is neither blank nor a comment makes
-// the file effective. Reported next to the config keys, under these labels.
-const GIT_CONTROL_FILES_WITH_EFFECT = [
-  ["info/attributes", ["info", "attributes"]],
-  ["objects/info/alternates", ["objects", "info", "alternates"]],
-];
-
-async function inspectGitControlFilesWithEffect(commonDir) {
-  const effective = [];
-  for (const [label, segments] of GIT_CONTROL_FILES_WITH_EFFECT) {
-    let text = "";
-    try {
-      text = (await readGitControlFile(path.join(commonDir, ...segments))).toString("utf8");
-    } catch (error) {
-      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
-    }
-    if (text.split(/\r?\n/).some((line) => line.trim() && !line.trim().startsWith("#"))) effective.push(label);
-  }
-  return effective;
+function gitControlDirectories(cwd, env = null, prefix = []) {
+  return sharedGitControlDirectories(cwd, env, prefix, runAdmissionGit);
 }
 
 // G-10: a merge, rebase, cherry-pick, revert or bisect that is still in progress, or an index with
@@ -1456,65 +1277,8 @@ const pendingGitControlChecks = new Map();
 
 function inspectRepositoryGitControlSurface(cwd, env = null, prefix = []) {
   const key = JSON.stringify([path.resolve(cwd || process.cwd()), env?.GIT_DIR, env?.GIT_WORK_TREE, env?.GIT_CEILING_DIRECTORIES, env?.GIT_INDEX_FILE, prefix]);
-  return runSingleFlight(pendingGitControlChecks, key, () => inspectGitControls(cwd, env, prefix));
-}
-
-async function inspectGitControls(cwd, env, prefix) {
-  const unsafeKeys = new Set();
-  try {
-    const [listed, directories] = await Promise.all([
-      runCommand("git", [...prefix, "config", "--no-includes", "--null", "--show-scope", "--name-only", "--list"], cwd, 15_000, env),
-      gitControlDirectories(cwd, env, prefix),
-    ]);
-    // Keep only repository-controlled scopes. The bridge deliberately supplies its
-    // own command-scoped settings such as core.fsmonitor and credential.helper.
-    function repositoryRecords(result) {
-      if (result.exitCode !== 0) throw new Error("Git config lookup failed.");
-      const fields = result.stdout.split("\0");
-      if (fields.pop() !== "" || fields.length % 2 !== 0) throw new Error("Invalid Git config records.");
-      const records = [];
-      for (let index = 0; index < fields.length; index += 2) {
-        if (fields[index] === "local" || fields[index] === "worktree") records.push(fields[index + 1]);
-      }
-      return records;
-    }
-    const keys = repositoryRecords(listed);
-    const unsafePattern = /^(?:filter\..*|diff\..*\.(?:command|textconv)|diff\.external|merge\..*\.driver|core\.(?:attributesfile|sshcommand|pager|editor|gitproxy|askpass)|credential\..*|http(?:\..*)?\.extraheader|url\..*\.insteadof|include(?:if)?\..*|gpg\..*|log\.showsignature|extensions\.partialclone|pager\..*|sequence\.editor|uploadpack\..*|remote\..*\.(?:uploadpack|receivepack|promisor|partialclonefilter))$/is;
-    for (const key of keys.filter(key => unsafePattern.test(key))) {
-      // Scope URLs and include conditions can themselves contain private data.
-      const label = key.replace(/^(url|http|credential|includeif)\..+\.([^.]+)$/is, "$1.<scope>.$2");
-      unsafeKeys.add(redactSensitiveText(label).replace(/[\x00-\x1f\x7f]/g, "?"));
-    }
-    if (keys.some(key => key.toLowerCase() === "core.fsmonitor")) {
-      const result = await runCommand("git", [...prefix, "config", "--no-includes", "--null", "--show-scope", "--get-all", "core.fsmonitor"], cwd, 15_000, env);
-      if (repositoryRecords(result).some(value => value && !/^(?:true|false|yes|no|on|off|1|0)$/i.test(value))) unsafeKeys.add("core.fsmonitor");
-    }
-    for (const label of await inspectGitControlFilesWithEffect(directories.commonDir)) unsafeKeys.add(label);
-    // Inspect the entire index from its admin directory even for calls from a
-    // subdirectory. A gitlink is a separate repository whose controls are unknown.
-    if (!unsafeKeys.size) {
-      const indexEnv = buildTrustedGitEnv(env);
-      indexEnv.GIT_DIR = directories.gitDir;
-      if (indexEnv.GIT_INDEX_FILE) indexEnv.GIT_INDEX_FILE = path.resolve(cwd || process.cwd(), indexEnv.GIT_INDEX_FILE);
-      if (await gitIndexHasGitlinks(directories.gitDir, indexEnv)) unsafeKeys.add("gitlink");
-    }
-  } catch {
-    return {
-      ok: false,
-      errorType: "git_repository_config_unreadable",
-      error: "Could not inspect the repository's Git configuration and control files.",
-      unsafeKeys: [],
-    };
-  }
-  const sortedUnsafeKeys = [...unsafeKeys].sort();
-  return sortedUnsafeKeys.length
-    ? {
-        ok: false,
-        errorType: "git_repository_config_unsafe",
-        error: `Repository contains unsupported Git controls or submodules: ${sortedUnsafeKeys.join(", ")}.`,
-        unsafeKeys: sortedUnsafeKeys,
-      }
-    : { ok: true, errorType: null, error: "", unsafeKeys: [] };
+  return runSingleFlight(pendingGitControlChecks, key, () =>
+    inspectGitControls(cwd, env, prefix, { runGit: runAdmissionGit, buildGitEnv: buildTrustedGitEnv }));
 }
 
 // Git never reports edits under .git/ as changes, so a writer that rewrote .git/config
@@ -1805,6 +1569,7 @@ const runBridgeNativeCore = createNativeCoreRunner({ runCommand, reuseProcess: t
 
 const { validationCommandTrustError, validationPathValue, resolveWindowsNodeShim, resolveValidationExecutable, prepareValidationCommand, VALIDATION_PREFLIGHT_FIX, validationCommandPreflightError, runValidationProcess, runValidationGate } = createValidationRuntime({
   CONFIG,
+  useTrustedGitExecutable: true,
   runNativeCore: runBridgeNativeCore,
   buildValidationEnv,
   sha256File,
@@ -2391,6 +2156,83 @@ async function safeOpenCodeCommand(args, cwd, timeoutMs = 1000 * 30, { forcePure
     : { stdout: "", stderr: `Isolated OpenCode runtime cleanup failed: ${cleanup.error}`, exitCode: "isolated_runtime_cleanup_failed", isolatedRuntimeRoot: ownedRuntime?.root || "" };
 }
 
+async function createScopedReadRuntime({ cwd, agent, metadata, readScope, signal }) {
+  if (CONFIG.openCodeCliMajor === "2") throw new Error("Scoped reading requires OpenCode V1 " + SCOPED_OPENCODE_VERSION + ".");
+  const timeout = CONFIG.attestationCommandTimeoutMs;
+  const version = await safeOpenCodeCommand(["--version"], cwd, timeout, { forcePure: true, runtimeContext: { env: buildOpenCodeEnv() } });
+  if (version.exitCode !== 0 || version.stdout.trim() !== SCOPED_OPENCODE_VERSION) {
+    throw new Error("Scoped reading requires OpenCode " + SCOPED_OPENCODE_VERSION + " with the attested read-tool boundary.");
+  }
+  signal?.throwIfAborted();
+  const normal = buildOpenCodeEnv();
+  const source = await safeOpenCodeCommand(["debug", "config"], cwd, timeout, { forcePure: true, runtimeContext: { env: normal } });
+  if (source.exitCode !== 0) throw new Error("The scoped reader could not load the operator's provider configuration.");
+  let config;
+  try { config = JSON.parse(source.stdout); }
+  catch { throw new Error("The scoped reader could not verify the operator's provider configuration."); }
+  if (config?.disabled_providers?.includes(metadata.provider)
+    || (config?.enabled_providers && !config.enabled_providers.includes(metadata.provider))) {
+    throw new Error("The scoped reader's provider is disabled in the operator configuration.");
+  }
+  const provider = config?.provider && Object.hasOwn(config.provider, metadata.provider)
+    ? config.provider[metadata.provider] : undefined;
+  signal?.throwIfAborted();
+  const runtime = await createIsolatedOpenCodeRuntime();
+  try {
+    const workspace = path.join(runtime.root, "workspace");
+    await checkPrivateProjectDirectory(workspace, true);
+    const patterns = await projectReadScope(cwd, workspace, readScope.files, {
+      assertNoLinkedPath,
+      forbidden: readScope.forbidden,
+      maxFiles: Math.min(CONFIG.sanitizedMaxFiles, 512),
+      maxBytes: CONFIG.sanitizedMaxBytes,
+      signal,
+    });
+    // Delimit the OpenCode worktree even when the OS temp directory is nested
+    // under an unrelated Git checkout. No source Git data enters the workspace.
+    const git = await runTrustedGit(["init", "--quiet", "--template="], workspace);
+    if (git.exitCode !== 0) throw new Error("Could not establish the scoped workspace boundary.");
+    const env = { ...normal, ...runtime.env, XDG_DATA_HOME: normal.XDG_DATA_HOME };
+    for (const key of Object.keys(env)) {
+      if (/^(?:OPENCODE_CONFIG|OPENCODE_PERMISSION|OPENCODE_EXPERIMENTAL|OPENCODE_TEST_)/i.test(key)) delete env[key];
+    }
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+      plugin: [],
+      mcp: {},
+      instructions: [],
+      formatter: false,
+      lsp: false,
+      share: "disabled",
+      autoupdate: false,
+      enabled_providers: [metadata.provider],
+      ...(provider === undefined ? {} : { provider: { [metadata.provider]: provider } }),
+      agent: {
+        [agent]: {
+          mode: metadata.mode,
+          model: metadata.provider + "/" + metadata.model,
+          ...(metadata.variant ? { variant: metadata.variant } : {}),
+          prompt: "Read only the files explicitly listed in the task, using the read tool. Report when another file must be added to scope.read.",
+          permission: scopedReadPolicy(patterns),
+        },
+      },
+    });
+    runtime.env = env;
+    runtime.workspace = workspace;
+    runtime.attest = async () => {
+      const probe = await safeOpenCodeCommand(["debug", "agent", agent], workspace, timeout, { forcePure: true, runtimeContext: runtime });
+      if (probe.exitCode !== 0) return false;
+      try { return verifyScopedReader(JSON.parse(probe.stdout), agent, metadata, patterns,
+        path.join(env.XDG_DATA_HOME, "opencode", "tool-output", "*")); }
+      catch { return false; }
+    };
+    return runtime;
+  } catch (error) {
+    const cleanup = await wipeIsolatedOpenCodeRuntime(runtime.root);
+    if (!cleanup.ok) throw new Error("Scoped workspace setup and cleanup failed.");
+    throw error;
+  }
+}
+
 function normalizedManifestRelativePath(value) {
   const raw = String(value || "");
   if (raw.includes("\\")) {
@@ -2689,7 +2531,7 @@ async function loadProjectAgentPolicy(
 
 const { callerPathSpellings, pathSpeller, buildCompactPrompt, dependencyRequestPayloadSchema, DEPENDENCY_ABSENT, parseDependencyRequest, openCodePromptArgument, openCodeRunArgs, OPENCODE_WINDOWS_COMMAND_LINE_LIMIT, OPENCODE_POSIX_ARGUMENT_BYTE_LIMIT, openCodeCommandLineLengthError, commandShape, timeoutForAgent, unboundedTimeoutForAgent, isTimeoutResult, applyRateLimitOutcome, rateLimitPauseReason, classifyResultError, createPhaseClock, PHASE_LABELS, formatPhaseTimings } = createOpenCodeCommandRuntime({ CONFIG, DEFAULT_RETURN_FORMAT, OPENCODE_EXE, defaultBuilderTimeoutMs, defaultContractorOrchestratorTimeoutMs, defaultOrchestratorTimeoutMs, defaultReadOnlyAgentTimeoutMs, defaultWriteAgentTimeoutMs, getOpenCodeWorkerProfile: () => openCodeProfileRuntime.current(), isOrchestratorAgent: (...args) => isOrchestratorAgent(...args), nowMs });
 
-const { runOpenCode, readOnlyResultRetryable, runOpenCodeWithPolicy, readOnlyRetryBudgetExhaustedResult, logOpenCodeResult } = createOpenCodeRunRuntime({ CONFIG, MCP_CONTRACTOR_ORCHESTRATOR_AGENT, OPENCODE_EXE, acquireProviderLease, agentIdleTimeoutForModel, allowlistedModelOverride, applyModelOverrideToMetadata, applyRateLimitOutcome, buildOpenCodeEnv, classifyResultError, clearAgentActivity, combineAbortSignals: (...args) => combineAbortSignals(...args), commandShape, containmentRecord, createIsolatedOpenCodeRuntime, defaultWriteAgentTimeoutMs, delayWithSignal, detectsOpenCodeFallback, effectiveReadOnlyMetadataError, emptyOpenCodeUsage, getOpenCodeWorkerProfile: () => openCodeProfileRuntime.current(), inspectOpenCodeEventStream: inspectOpenCodeEventStreamWithNativeMetrics, isManagedReadOnlyAgent: (...args) => isManagedReadOnlyAgent(...args), isTimeoutResult, logEvent, maxReadOnlyAgentRetries, mergeHeavyToolCalls, modelPauseKeyForMetadata, noteAgentActivity, nowMs, openCodeCommandLineLengthError, openCodeRunArgs, parseDependencyRequest, providerKeyForMetadata, providerSlotWaitStorage, providerSlotWaitingJobs, quarantineProviderLease, quotaGroupProviderKeys, rateLimitPauseReason, readAgentDebugMetadata, readAgentDebugMetadataUncached, reattestAgentMetadata, recordProviderCooldown, recordRateLimitPause, releaseProviderLease, runSpawnCommand, startProviderLeaseHeartbeat, summarizeStderr, timeoutForAgent, verifyExternalPluginPolicy, wipeIsolatedOpenCodeRuntime, externalRunnerSelection: (...args) => externalRunnerSelection(...args), runExternalCli: (...args) => runExternalCli(...args) });
+const { runOpenCode, readOnlyResultRetryable, runOpenCodeWithPolicy, readOnlyRetryBudgetExhaustedResult, logOpenCodeResult } = createOpenCodeRunRuntime({ CONFIG, MCP_CONTRACTOR_ORCHESTRATOR_AGENT, OPENCODE_EXE, acquireProviderLease, agentIdleTimeoutForModel, allowlistedModelOverride, applyModelOverrideToMetadata, applyRateLimitOutcome, buildOpenCodeEnv, classifyResultError, clearAgentActivity, combineAbortSignals: (...args) => combineAbortSignals(...args), commandShape, containmentRecord, createIsolatedOpenCodeRuntime, createScopedReadRuntime, defaultWriteAgentTimeoutMs, delayWithSignal, detectsOpenCodeFallback, effectiveReadOnlyMetadataError, emptyOpenCodeUsage, getOpenCodeWorkerProfile: () => openCodeProfileRuntime.current(), inspectOpenCodeEventStream: inspectOpenCodeEventStreamWithNativeMetrics, isManagedReadOnlyAgent: (...args) => isManagedReadOnlyAgent(...args), isTimeoutResult, logEvent, maxReadOnlyAgentRetries, mergeHeavyToolCalls, modelPauseKeyForMetadata, noteAgentActivity, nowMs, openCodeCommandLineLengthError, openCodeRunArgs, parseDependencyRequest, providerKeyForMetadata, providerSlotWaitStorage, providerSlotWaitingJobs, quarantineProviderLease, quotaGroupProviderKeys, rateLimitPauseReason, readAgentDebugMetadata, readAgentDebugMetadataUncached, reattestAgentMetadata, recordProviderCooldown, recordRateLimitPause, releaseProviderLease, runSpawnCommand, startProviderLeaseHeartbeat, summarizeStderr, timeoutForAgent, verifyExternalPluginPolicy, wipeIsolatedOpenCodeRuntime, externalRunnerSelection: (...args) => externalRunnerSelection(...args), runExternalCli: (...args) => runExternalCli(...args) });
 // Q-012: codex and agy as external runners; inert unless CODEX_OPENCODE_EXTERNAL_RUNNERS lists one.
 const { externalRunnerName, externalRunnerSelection, externalRunnerStartupProblems, buildRunnerEnv, resolveRunnerExecutable, verifyRunnerExecutable, runExternalCli, externalRunnerStatusLines, captureTargetState, targetStateChanges } = createExternalRunnersRuntime({ acquireProviderLease, activeModelOverrideAllowlist, agentIdleTimeoutForModel, allowlistedModelOverride, classifyResultError, clearAgentActivity, closeDb, combineAbortSignals: (...args) => combineAbortSignals(...args), CONFIG, containmentRecord, DEFAULT_OPENCODE_CONFIG_DIR, effectiveBridgeStateDirectory, isOrchestratorAgent: (...args) => isOrchestratorAgent(...args), isTimeoutResult, logEvent, modelPauseKeyForMetadata, noteAgentActivity, nowMs, OPENCODE_BASE_ENV_KEYS, openCodeCommandLineLengthError, openCodePromptArgument, openLockDb, parseDependencyRequest, parseModelAllowlistEntry, providerKeyForMetadata, providerSlotWaitingJobs, providerSlotWaitStorage, quarantineProviderLease, quotaGroupProviderKeys, rateLimitPauseReason, recordProviderCooldown, recordRateLimitPause, releaseProviderLease, resolveWindowsNodeShim, runCommand, runGitReadOnlyCommand, runSpawnCommand, SENSITIVE_ENV_PATTERN, sha256File, startProviderLeaseHeartbeat, summarizeStderr, USER_HOME_DIR });
 
@@ -2699,8 +2541,9 @@ function withOpenCodeWorkerProfile(job, operation) {
   const route = externalRunnerSelection(job?.scopeContract?.modelRequirement || null, job?.agent);
   const profileId = job?.runnerProfile || (!route ? CONFIG.openCodeProfiles.defaultProfileId : "");
   if (route || !profileId) return operation();
-  const profile = resolveOpenCodeProfile(CONFIG.openCodeProfiles, profileId, "opencode");
-  if (profile.errorType) return operation(); // The lock-plan preflight reports the sanitized refusal.
+  const sanitized = Boolean(job?.sanitizedWorkspace);
+  const profile = resolveOpenCodeProfile(CONFIG.openCodeProfiles, profileId, "opencode", { deferAuth: sanitized });
+  if (profile.errorType) return sanitized ? openCodeProfileRuntime.run({ id: profileId }, operation) : operation();
   profile.skillPaths = resolveOpenCodeSkillPaths(profile.skillPaths || [], { userHome: USER_HOME_DIR, cwd: job.cwd });
   return openCodeProfileRuntime.run(profile, operation);
 }
@@ -3029,13 +2872,11 @@ const { enqueueIntegrationCleanup, cleanupCommittedWorktree, drainDeferredWorktr
 
 const { lockPaths, conflictsWithActiveLock, makeLockId, makeLockToken, lockTableHasCompositePrimaryKey, ensureLockTableSchema, migrateLegacyLockTable, rowsToLocks, expireLocksFromDb, listLocksFromDb, cleanupExpiredLocks, listLocks, acquireHardLock, releaseHardLock, beginFinalizerValidationProtection, restoreFinalizerReadLease, quarantineHardLock, formatLockExpiry, formatAgentLockList, reservedLockAgentError, hardLockPathsForPlan, hardLockTtlForPlan, lockOwnershipLossError, startHardLockHeartbeat, hardLockSummary } = createLockRuntime({
   CONFIG,
-  runNativeCore: runBridgeNativeCore,
   DEFAULT_LOCK_TTL_MS,
   MAX_LOCK_TTL_MS,
   PARALLEL_LOCK_TYPES,
   INTEGRATION_RECOVERY_BLOCKED_ROOTS,
   INTEGRATION_RESOLVED_SQL,
-  INTEGRATION_RESOLVED_STATUSES,
   ensureTableColumn,
   openLockDb,
   closeDb,
@@ -6058,6 +5899,10 @@ function bridgeLaunchedAsMain(argvPath = process.argv[1]) {
 }
 
 const BRIDGE_RUN_AS_MAIN = bridgeLaunchedAsMain();
+if (BRIDGE_RUN_AS_MAIN && process.env.CODEX_OPENCODE_PROJECT_DIR) {
+  const { assertConfiguredProjectState } = await import("./lib/state/project-paths.js");
+  await assertConfiguredProjectState();
+}
 
 if (!BRIDGE_RUN_AS_MAIN) {
   // Module import: the importer drives everything.

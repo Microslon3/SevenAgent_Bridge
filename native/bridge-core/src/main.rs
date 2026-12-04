@@ -18,8 +18,6 @@ enum Operation {
     GitPatch,
     ValidationAdmission,
     ToolsCatalog,
-    LockSnapshot,
-    LockMutation,
     QueueOwnership,
     QueueHeartbeat,
     QueueRecovery,
@@ -32,8 +30,6 @@ impl Operation {
             "--git-patch-v1" => Some(Self::GitPatch),
             "--validation-admission-v1" => Some(Self::ValidationAdmission),
             "--tools-catalog-v1" => Some(Self::ToolsCatalog),
-            "--lock-snapshot-v1" => Some(Self::LockSnapshot),
-            "--lock-mutation-v1" => Some(Self::LockMutation),
             "--queue-ownership-v1" => Some(Self::QueueOwnership),
             "--queue-heartbeat-v1" => Some(Self::QueueHeartbeat),
             "--queue-recovery-v1" => Some(Self::QueueRecovery),
@@ -47,8 +43,6 @@ impl Operation {
             2 => Some(Self::GitPatch),
             3 => Some(Self::ValidationAdmission),
             4 => Some(Self::ToolsCatalog),
-            5 => Some(Self::LockSnapshot),
-            6 => Some(Self::LockMutation),
             9 => Some(Self::QueueOwnership),
             10 => Some(Self::QueueHeartbeat),
             11 => Some(Self::QueueRecovery),
@@ -79,18 +73,10 @@ impl Operation {
                 let tools = bridge_core::tools_catalog::advertise_tools(request);
                 serde_json::to_writer(output, &tools)?;
             }
-            Self::LockMutation => {
-                bridge_core::lock_mutation::write_reply(serde_json::from_slice(input)?, output)?;
-            }
             Self::QueueOwnership => {
                 let request = serde_json::from_slice(input)?;
                 let outcome = bridge_core::queue_ownership::apply_queue_ownership(request)?;
                 serde_json::to_writer(output, &outcome)?;
-            }
-            Self::LockSnapshot => {
-                let request = serde_json::from_slice(input)?;
-                let rows = bridge_core::lock_snapshot::lock_snapshot(request)?;
-                serde_json::to_writer(output, &rows)?;
             }
             Self::QueueRecovery => {
                 let request = serde_json::from_slice(input)?;

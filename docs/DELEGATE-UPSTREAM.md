@@ -22,8 +22,13 @@ Keep independent jobs away from files and resources owned by active Bridge jobs.
 
 Select originals using `--standalone-delegates all` or explicit keys; the selection
 retains the original scripts, references and helper relationships. `--delegates` selects
-managed Bridge guides and is a separate option. Existing local modifications must be
-backed up and reviewed before replacing a personal installation. Installation does not
+managed Bridge guides and is a separate option.
+
+On Windows, setup refuses any standalone selection that includes the original
+OpenCode relay. That revision launches through a shell. The managed
+Bridge guide is available through the opencode choice of the --delegates option.
+
+Existing local modifications must be backed up and reviewed before replacing a personal installation. Installation does not
 itself start a provider job, configure accounts, bootstrap a service or authorize commits.
 
 Keep compatibility changes and local routing preferences out of the vendored originals.

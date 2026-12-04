@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, lstat, writeFile, readFile, readdir, link, symlink, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { projectReadScope, scopedReadPolicy, verifyScopedReader } from "../lib/scoped-read.js";
+
+async function fixture(t) {
+  const root = await mkdtemp(path.join(tmpdir(), "bridge-scoped-read-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const source = path.join(root, "source");
+  const dest = path.join(root, "workspace");
+  await mkdir(path.join(source, "src"), { recursive: true });
+  await mkdir(dest);
+  await writeFile(path.join(source, "src", "allowed.txt"), "latest working tree bytes\n");
+  await writeFile(path.join(source, "src", "other.txt"), "unlisted marker\n");
+  await writeFile(path.join(source, "AGENTS.md"), "implicit instructions\n");
+  const options = {
+    forbidden: () => false,
+    maxFiles: 10,
+    maxBytes: 120,
+    assertNoLinkedPath: async file => {
+      for (let cursor = file; cursor !== source; cursor = path.dirname(cursor)) {
+        if ((await lstat(cursor)).isSymbolicLink()) throw new Error("Linked scope input.");
+      }
+    },
+  };
+  return { root, source, dest, options };
+}
+
+test("scope projection copies current file bytes and preserves only approved relative names", async t => {
+  const { source, dest, options } = await fixture(t);
+  const scope = await projectReadScope(source, dest, ["src/allowed.txt"], options);
+  assert.deepEqual(scope, [path.join("src", "allowed.txt")]);
+  assert.deepEqual(await readdir(dest), ["src"]);
+  assert.deepEqual(await readdir(path.join(dest, "src")), ["allowed.txt"]);
+  assert.equal(await readFile(path.join(dest, ...scope), "utf8"), "latest working tree bytes\n");
+});
+
+test("scope projection fails closed on parent paths, control files, filters and bounds", async t => {
+  const { source, dest, options } = await fixture(t);
+  for (const files of [[], [".."], ["src/*"], ["AGENTS.md"], ["src"], ["src/absent.txt"], ["src/file.txt:stream"]]) {
+    await assert.rejects(projectReadScope(source, dest, files, options));
+  }
+  await assert.rejects(projectReadScope(source, dest, ["src/allowed.txt"], { ...options, forbidden: () => true }), /scope.forbidden/);
+  await assert.rejects(projectReadScope(source, dest, ["src/allowed.txt"], { ...options, maxBytes: 1 }), /byte limit/);
+  assert.deepEqual(await readdir(dest), []);
+});
+
+test("scope projection rejects junction ancestors and hard-linked files", async t => {
+  const { root, source, dest, options } = await fixture(t);
+  const outside = path.join(root, "outside");
+  await mkdir(outside);
+  await writeFile(path.join(outside, "hidden.txt"), "outside marker");
+  await symlink(outside, path.join(source, "alias"), process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(projectReadScope(source, dest, ["alias/hidden.txt"], options), /Linked scope input/);
+  await link(path.join(outside, "hidden.txt"), path.join(source, "hard.txt"));
+  await assert.rejects(projectReadScope(source, dest, ["hard.txt"], options), /ordinary files/);
+  assert.deepEqual(await readdir(dest), []);
+});
+
+test("effective reader attestation rejects later rules, model drift and missing file permissions", () => {
+  const files = [path.join("src", "allowed.txt")];
+  const scoped = scopedReadPolicy(files);
+  assert.deepEqual(scoped, { "*": "deny", read: { [files[0]]: "allow" } });
+  const expected = { mode: "all", provider: "opencode", model: "fixture" };
+  const effective = { name: "explore", mode: "all", model: { providerID: "opencode", modelID: "fixture" },
+    tools: { read: true, bash: false }, permission: [{ permission: "bash", pattern: "*", action: "allow" },
+      { permission: "*", pattern: "*", action: "deny" },
+      { permission: "read", pattern: "src/allowed.txt", action: "allow" }] };
+  assert.equal(verifyScopedReader(effective, "explore", expected, files), true);
+  assert.equal(verifyScopedReader({ ...effective, mode: "subagent" }, "explore", expected, files), false);
+  assert.equal(verifyScopedReader({ ...effective, permission: effective.permission.slice(0,-1) }, "explore", expected, files), false);
+  assert.equal(verifyScopedReader({ ...effective, permission: [...effective.permission, effective.permission[0]] }, "explore", expected, files), false);
+  assert.equal(verifyScopedReader({ ...effective, tools: { read: true, bash: true } }, "explore", expected, files), false);
+  const output = { permission: "external_directory", action: "allow", pattern: "/profile/opencode/tool-output/*" };
+  const declaredOutput = { ...effective, permission: [...effective.permission, output] };
+  assert.equal(verifyScopedReader(declaredOutput, "explore", expected, files, output.pattern), true);
+  assert.equal(verifyScopedReader(declaredOutput, "explore", expected, files, "/different/path/*"), false);
+});

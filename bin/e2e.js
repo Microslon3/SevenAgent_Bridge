@@ -6,6 +6,7 @@ import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } fr
 import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { constants as osConstants, homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { getTrustedGitExecutable } from "../lib/git-executable.js";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -154,7 +155,7 @@ function printStep(label, text) {
 }
 
 async function git(cwd, args) {
-  return execFileAsync("git", args, { cwd, windowsHide: true });
+  return execFileAsync(getTrustedGitExecutable(), args, { cwd, windowsHide: true });
 }
 
 async function boundedJsonFile(filePath, maxBytes) {

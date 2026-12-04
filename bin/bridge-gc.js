@@ -6,18 +6,16 @@
 // unless --delete-branches is passed, so unintegrated work stays recoverable.
 
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { promisify } from "node:util";
+import { inspectGitControls, runTrustedGit } from "../lib/git-control.js";
 import { isMainModule, requireSelfTestRun, selfTestPassed } from "./main-module.js";
 import { detachWorktreeLinks } from "./worktree-links.js";
 import { recordCliFailure } from "./ops-log.js";
 
-const execFileAsync = promisify(execFile);
 requireSelfTestRun(import.meta.url);
 const ACTIVE_QUEUE_STATUSES = new Set(["held", "pending", "planned", "blocked", "running", "validating", "reviewing", "testing"]);
 const ACTIVE_PIPELINE_STATUSES = new Set(["running", "cleanup_pending", "cleanup_failed", "awaiting_integration", "integrating"]);
@@ -113,19 +111,9 @@ function sourceRepositoryState(sourceRepo) {
 }
 
 async function runGit(args, cwd, timeoutMs = 1000 * 60) {
-  const env = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_OPTIONAL_LOCKS: "0",
-    GIT_CONFIG_COUNT: process.platform === "win32" ? "1" : "0",
-    ...(process.platform === "win32" ? { GIT_CONFIG_KEY_0: "core.longpaths", GIT_CONFIG_VALUE_0: "true" } : {}),
-  };
-  try {
-    const result = await execFileAsync("git", args, { cwd, env, timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 * 8 });
-    return { exitCode: 0, stdout: result.stdout || "", stderr: result.stderr || "" };
-  } catch (error) {
-    return { exitCode: error?.code ?? 1, stdout: String(error?.stdout || ""), stderr: String(error?.stderr || error?.message || error) };
-  }
+  const controls = await inspectGitControls(cwd);
+  if (!controls.ok) return { exitCode: 1, stdout: "", stderr: controls.error };
+  return runTrustedGit(args, cwd, timeoutMs);
 }
 
 async function readWorktreeGitLink(worktreePath) {
@@ -841,7 +829,7 @@ async function selfTest() {
     await mkdir(missingRepo, { recursive: true });
 
     const git = async (cwd, ...args) => {
-      const result = await runGit(["-c", "user.name=gc", "-c", "user.email=gc@example.com", ...args], cwd);
+      const result = await runTrustedGit(["-c", "user.name=gc", "-c", "user.email=gc@example.com", ...args], cwd);
       assert.equal(result.exitCode, 0, `git ${args.join(" ")} failed: ${result.stderr}`);
       return result.stdout.trim();
     };

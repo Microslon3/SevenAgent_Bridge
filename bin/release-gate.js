@@ -28,6 +28,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { getTrustedGitExecutable } from "../lib/git-executable.js";
 import { fileURLToPath } from "node:url";
 import { LEGACY_PUBLISH_ENTRIES } from "./build-release.js";
 import { isMainModule, requireSelfTestRun, selfTestPassed } from "./main-module.js";
@@ -159,7 +160,7 @@ async function assertReleaseSourceComplete(sourceRoot = SOURCE_ROOT) {
 }
 
 function gitHead(sourceRoot) {
-  const result = spawnSync("git", ["-C", sourceRoot, "rev-parse", "HEAD"], { encoding: "utf8", windowsHide: true });
+  const result = spawnSync(getTrustedGitExecutable(), ["-C", sourceRoot, "rev-parse", "HEAD"], { encoding: "utf8", windowsHide: true });
   return result.status === 0 ? String(result.stdout || "").trim() : "";
 }
 

@@ -337,9 +337,9 @@ $core = (Resolve-Path native/bridge-core/target/release/bridge-core.exe).Path
 node bin/verify-isolated.js --node tests/review-tools-list-budget.js --rust-mcp $core
 ~~~
 
-## 20. SQLite lock snapshots in Rust
+## 20. SQLite lock snapshot experiment
 
-For a configured Bridge core, the lock registry delegates the sweep and
+In commit cb4210a, the lock registry delegated the sweep and
 snapshot used by list_agent_locks to --lock-snapshot-v1. The Node runtime
 resolves the project database and applies its schema migrations first.
 The core opens that database with rusqlite and uses one SQLite transaction
@@ -359,9 +359,9 @@ node --test tests/lock-snapshot-rust.test.js tests/native-core-resident.test.js
 node bin/verify-isolated.js --node tests/property-locks.js
 ~~~
 
-## 21. SQLite lock acquisition, renewal and release in Rust
+## 21. SQLite lock mutation experiment
 
-A configured Bridge core can acquire, renew and release locks through
+Commit d344a2c added the experimental acquire, renew and release operations through
 --lock-mutation-v1. The Node runtime validates paths, bootstraps the
 SQLite schema, generates lock IDs and tokens, and owns heartbeat timers.
 Rust receives token and task digests for persistence. The acquire
@@ -383,26 +383,41 @@ node --test tests/lock-mutation-rust.test.js tests/lock-snapshot-rust.test.js te
 node bin/verify-isolated.js --node tests/property-locks.js
 ~~~
 
-## 22. SQLite queue claim and watchdog lease in Rust
+## 22. Node.js lock operations
+
+The MCP server uses Node.js for SQLite lock acquisition, renewal, release
+and listing. Expiry cleanup and listing share one transaction. Renewal
+checks the durable deadline after obtaining the SQLite write lock and
+rolls back a partial scope. The native lock experiment and its bundled
+SQLite dependency were removed from the core. Commits cb4210a and d344a2c retain the experimental code
+and tests. The Windows process guard owns native supervision and Job
+Object cleanup.
+
+The broader Rust migration is paused. Existing native operations remain
+tracked by their Windows and Rust/Node compatibility checks.
+
+## 23. SQLite queue claim and watchdog lease in Rust
 
 When a compatible core is configured, `--queue-ownership-v1` claims
-scheduled jobs and renews the lease used by the process watchdog. The
-claim keeps the parent-pipeline, revision, owner, lease, and cancellation
-predicates together with the SQLite update. The watchdog checks both
+scheduled jobs and renews the lease used by the process watchdog. The queue
+transaction opens an existing project database and uses bundled SQLite for
+queue operations. Lock acquisition, renewal, release and listing use the
+Node.js registry described above. The claim keeps the parent-pipeline, revision, owner,
+lease, and cancellation predicates together with the SQLite update. The watchdog checks both
 the job and instance leases.
 
 The caller supplies a short-lived SQLite authorization. Rust stores the
 acknowledgement in the same commit as the queue update. The caller
 consumes that acknowledgement or revokes the outstanding authorization
 before the compatibility path can write. The scheduled batch is
-described in section 23.
+described in section 24.
 
 ~~~powershell
 node --test tests/queue-ownership-rust.test.js
 node bin/verify-isolated.js --node tests/property-queue-leases.js
 ~~~
 
-## 23. SQLite lease heartbeat batches in Rust
+## 24. SQLite lease heartbeat batches in Rust
 
 The timer sends one `--queue-heartbeat-v1` request per database when a
 compatible core is configured. Rust renews the instance, its queue jobs
@@ -420,7 +435,7 @@ node --test tests/queue-heartbeat-rust.test.js tests/queue-ownership-rust.test.j
 node bin/verify-isolated.js --node tests/review-batch-race.js
 ~~~
 
-## 24. SQLite queue recovery in Rust
+## 25. SQLite queue recovery in Rust
 
 The queue timer, startup recovery and confirmed queue recovery tool use
 `--queue-recovery-v1` when a compatible core is configured. The host

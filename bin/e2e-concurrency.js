@@ -5,6 +5,7 @@ import { execFile, spawn } from "node:child_process";
 import { access, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { getTrustedGitExecutable } from "../lib/git-executable.js";
 import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -621,11 +622,11 @@ async function main() {
       ].join("\n"), "utf8");
     }
     await writeFile(path.join(repo, "src", "seed.txt"), "seed\n", "utf8");
-    await execFileAsync("git", ["init"], { cwd: repo, windowsHide: true });
-    await execFileAsync("git", ["config", "user.email", "concurrency@example.invalid"], { cwd: repo, windowsHide: true });
-    await execFileAsync("git", ["config", "user.name", "Concurrency Stress"], { cwd: repo, windowsHide: true });
-    await execFileAsync("git", ["add", "."], { cwd: repo, windowsHide: true });
-    await execFileAsync("git", ["commit", "-m", "Create concurrency fixture"], { cwd: repo, windowsHide: true });
+    await execFileAsync(getTrustedGitExecutable(), ["init"], { cwd: repo, windowsHide: true });
+    await execFileAsync(getTrustedGitExecutable(), ["config", "user.email", "concurrency@example.invalid"], { cwd: repo, windowsHide: true });
+    await execFileAsync(getTrustedGitExecutable(), ["config", "user.name", "Concurrency Stress"], { cwd: repo, windowsHide: true });
+    await execFileAsync(getTrustedGitExecutable(), ["add", "."], { cwd: repo, windowsHide: true });
+    await execFileAsync(getTrustedGitExecutable(), ["commit", "-m", "Create concurrency fixture"], { cwd: repo, windowsHide: true });
 
     await assert.rejects(access(path.join(stateDir, "projects")), undefined, "The queue database must be cold before the first cross-process lock race.");
     const fakeManagedEnv = {

@@ -6,9 +6,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    lock_snapshot::MAX_SAFE_INTEGER,
     queue_lease_sql::{QueueLease, renew},
-    queue_transaction::apply,
+    queue_transaction::{MAX_SAFE_INTEGER, apply},
 };
 
 /// One versioned queue transition requested on the caller's validated SQLite database.
