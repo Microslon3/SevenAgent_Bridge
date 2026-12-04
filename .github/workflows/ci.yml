@@ -149,6 +149,8 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Verify trusted Git, doctor, private state and scoped reads
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: node --test tests/git-control-hardening.test.js bin/daily-doctor.test.js tests/project-setup.test.js tests/scoped-read.test.js
 
       - run: npm run test:platform

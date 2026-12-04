@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, lstat, writeFile, readFile, readdir, link, symlink, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, lstat, writeFile, readFile, readdir, link, symlink, rename, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { projectReadScope, scopedReadPolicy, verifyScopedReader } from "../lib/scoped-read.js";
 
 async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), "bridge-scoped-read-"));
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "bridge-scoped-read-")));
   t.after(() => rm(root, { force: true, recursive: true }));
   const source = path.join(root, "source");
   const dest = path.join(root, "workspace");
