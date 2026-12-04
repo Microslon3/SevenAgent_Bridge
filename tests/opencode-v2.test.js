@@ -7,6 +7,7 @@ import { v2AgentMetadata, v2BridgeCommand, v2BridgeOutput, v2ModelEvents } from 
 import * as v2 from "../lib/opencode-v2.js";
 import { DatabaseSync } from "node:sqlite";
 import { createOpenCodeCommandRuntime } from "../lib/opencode-command.js";
+import { createAgentPolicyRuntime } from "../lib/agent-policy.js";
 import { createPluginPolicyRuntime } from "../lib/plugin-policy.js";
 import { preflight, parseArguments } from "../bin/setup.js";
 
@@ -42,6 +43,44 @@ test("V2 wildcard defaults and later overrides preserve permission authority", (
   assert.throws(() => v2AgentMetadata({id:"x",permissions:[denied,{action:"worktree_create",resource:"*",effect:"allow"}]}), /Unattested/);
   assert.throws(() => v2AgentMetadata({id:"x",permissions:[denied,{action:"*",resource:"**",effect:"allow"},
     ...["edit","shell","subagent","webfetch","websearch","external_directory","skill"].map(action=>({action,resource:"*",effect:"deny"}))]}), /wildcard grants/);
+});
+
+const requiredToolPolicy = createAgentPolicyRuntime({ USER_HOME_DIR: tmpdir(), SAFE_AGENT_BASH_ALLOW_PATTERNS: new Set(),
+  CONTRACTOR_ALLOWED_SUBAGENTS: new Set(), WRITE_CAPABLE_AGENTS: new Set(), activeModelOverrideAllowlist: () => [] });
+const denyAll = { action: "*", resource: "*", effect: "deny" };
+const allowRead = { action: "read", resource: "*", effect: "allow" };
+const readPlugin = { id: "opencode.tool.read", source: { type: "builtin" }, features: { server: true }, state: { status: "active" } };
+
+function v2RequiredToolCheck({ mode = "primary", entries = [readPlugin], permissions = [denyAll, allowRead], requiredTools = ["read"], pure = true } = {}) {
+  const command = v2BridgeCommand(["debug", "agent", "reviewer"]);
+  const agent = { id: "reviewer", mode, permissions, model: { providerID: "openai", id: "fixture" } };
+  const builtinTools = v2.v2BuiltinToolInventory(entries === null ? null : { data: entries });
+  const raw = JSON.parse(v2BridgeOutput(command, JSON.stringify({ agents: [agent], builtinTools }), { builtinToolsApproved: pure }));
+  const metadata = requiredToolPolicy.normalizeAgentDebugMetadata(raw, "reviewer", { v2Inventory: true });
+  return requiredToolPolicy.effectiveReadOnlyMetadataError({ ok: true, metadata }, { lockType: "read", scopeContract: { requiredTools } });
+}
+
+test("the V2 adapter admits a registered read tool for primary and all modes", () => {
+  for (const mode of ["primary", "all"]) assert.equal(v2RequiredToolCheck({ mode }), null);
+});
+
+test("the V2 adapter distinguishes registration, permissions and missing evidence", () => {
+  for (const [options, expectedReason] of [
+    [{ entries: [] }, /no active built-in/],
+    [{ entries: [{ ...readPlugin, source: { type: "npm" } }] }, /no active built-in/],
+    [{ entries: [{ ...readPlugin, state: { status: "failed" } }] }, /no active built-in/],
+    [{ permissions: [denyAll, allowRead, { action: "read", resource: "*", effect: "deny" }] }, /effective permissions/],
+    [{ permissions: [allowRead, denyAll] }, /effective permissions/],
+    [{ permissions: [denyAll, allowRead, { action: "read", resource: "secrets/*", effect: "deny" }] }, /effective permissions/],
+    [{ entries: null }, /inventory evidence/],
+    [{ pure: false }, /inventory evidence/],
+    [{ entries: [readPlugin, readPlugin] }, /inventory evidence/],
+    [{ requiredTools: ["github_search"] }, /inventory evidence/],
+  ]) {
+    const error = v2RequiredToolCheck(options);
+    assert.equal(error?.errorType, "required_tools_unavailable");
+    assert.match(error.error, expectedReason);
+  }
 });
 
 test("V2 run flags pin the model variant on a private server and leave the prompt to stdin", () => {

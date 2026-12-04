@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { mkdir } from "node:fs/promises";
-import { v2InventoryOperationUrl } from "../lib/opencode-v2.js";
+import { v2BuiltinToolInventory, v2InventoryOperationUrl } from "../lib/opencode-v2.js";
 
 const executable = process.argv[2];
 if (!executable) throw new Error("An explicit OpenCode V2 executable is required.");
@@ -29,8 +29,10 @@ try {
   const base = new URL(ready.url);
   if (!["127.0.0.1", "localhost", "[::1]"].includes(base.hostname)) throw new Error("Probe server must be on loopback.");
   const headers = { authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` };
-  const get = async (url) => {
-    const response = await fetch(new URL(url, base), { headers, signal: AbortSignal.timeout(90_000) });
+  const get = async (url, timeoutMs = 90_000) => {
+    const endpoint = new URL(url, base);
+    if (endpoint.origin !== base.origin) throw new Error("OpenCode V2 inventory must use the private server origin.");
+    const response = await fetch(endpoint, { headers, signal: AbortSignal.timeout(timeoutMs), redirect: "error" });
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
       throw new Error(`OpenCode V2 probe returned HTTP ${response.status}: ${String(body.message || body.error?.message || body.data?.message || "inventory unavailable").slice(0, 500)}`);
@@ -43,7 +45,10 @@ try {
   const result = await get(operation("skill.list"));
   if (!Array.isArray(result?.data)) throw new Error("Invalid OpenCode V2 skill inventory.");
   if (!Array.isArray(agents?.data)) throw new Error("Invalid OpenCode V2 agent inventory.");
-  process.stdout.write(JSON.stringify({ agents: agents.data, skills: result.data }));
+  let builtinTools = null;
+  try { builtinTools = v2BuiltinToolInventory(await get(operation("plugin.list"), 5000)); }
+  catch { /* Missing tool evidence only blocks jobs that require tool attestation. */ }
+  process.stdout.write(JSON.stringify({ agents: agents.data, skills: result.data, builtinTools }));
 } catch (error) {
   process.stderr.write(`${error.message}\n`);
   process.exitCode = 1;
