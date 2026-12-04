@@ -18,6 +18,9 @@ enum Operation {
     GitPatch,
     ValidationAdmission,
     ToolsCatalog,
+    QueueOwnership,
+    QueueHeartbeat,
+    QueueRecovery,
 }
 
 impl Operation {
@@ -27,6 +30,9 @@ impl Operation {
             "--git-patch-v1" => Some(Self::GitPatch),
             "--validation-admission-v1" => Some(Self::ValidationAdmission),
             "--tools-catalog-v1" => Some(Self::ToolsCatalog),
+            "--queue-ownership-v1" => Some(Self::QueueOwnership),
+            "--queue-heartbeat-v1" => Some(Self::QueueHeartbeat),
+            "--queue-recovery-v1" => Some(Self::QueueRecovery),
             _ => None,
         }
     }
@@ -37,6 +43,9 @@ impl Operation {
             2 => Some(Self::GitPatch),
             3 => Some(Self::ValidationAdmission),
             4 => Some(Self::ToolsCatalog),
+            9 => Some(Self::QueueOwnership),
+            10 => Some(Self::QueueHeartbeat),
+            11 => Some(Self::QueueRecovery),
             _ => None,
         }
     }
@@ -63,6 +72,21 @@ impl Operation {
                 let request = serde_json::from_slice(input)?;
                 let tools = bridge_core::tools_catalog::advertise_tools(request);
                 serde_json::to_writer(output, &tools)?;
+            }
+            Self::QueueOwnership => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::queue_ownership::apply_queue_ownership(request)?;
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::QueueRecovery => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::queue_recovery::recover_queue(request)?;
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::QueueHeartbeat => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::queue_heartbeat::heartbeat_queue(request)?;
+                serde_json::to_writer(output, &outcome)?;
             }
         }
         Ok(())

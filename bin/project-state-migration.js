@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { copyFile, lstat, mkdir, open, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import { backup, DatabaseSync } from "node:sqlite";
+import sqlite, { DatabaseSync } from "node:sqlite";
 import { createStateCrypto } from "../lib/state/crypto.js";
 import { assertUnlinkedStatePath, checkPrivateProjectDirectory, lstatIfPresent } from "../lib/state/project-paths.js";
 
@@ -129,9 +129,24 @@ export async function migrateProjectState(plan, switchRegistration) {
       if (file.directory) { await mkdir(target, { mode: 0o700 }); continue; }
       if (item === "installation-manifest.json" || isDatabaseJournal(item)) continue;
       if (databaseName.test(item)) {
-        // SQLite's backup API includes committed WAL pages and creates a standalone database.
-        const db = new DatabaseSync(source, { readOnly: true, allowExtension: false });
-        try { await backup(db, target); } finally { db.close(); }
+        const hasBackup = typeof sqlite.backup === "function";
+        const db = new DatabaseSync(source, { readOnly: hasBackup, allowExtension: false });
+        try {
+          db.exec("PRAGMA trusted_schema = OFF");
+          if (hasBackup) {
+            await sqlite.backup(db, target);
+          } else {
+            // Node 22.13 has no backup API. The held write lock prevents new commits
+            // while this connection fully checkpoints the WAL and we copy the database.
+            const { busy, log, checkpointed } = db.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
+            if (busy || log !== checkpointed) throw new Error("SQLite database is locked (incomplete WAL checkpoint)");
+            const details = await lstat(source, { bigint: true });
+            if (details.dev !== file.details.dev || details.ino !== file.details.ino) throw new Error("legacy state changed during migration");
+            await assertSourceFileUnchanged(plan.source, { item, details });
+            await copyFile(source, target, constants.COPYFILE_EXCL);
+            await assertSourceFileUnchanged(plan.source, { item, details });
+          }
+        } finally { db.close(); }
       } else {
         await assertSourceFileUnchanged(plan.source, file);
         await copyFile(source, target, constants.COPYFILE_EXCL);

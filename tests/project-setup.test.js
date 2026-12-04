@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import sqlite, { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse, stringify } from "smol-toml";
@@ -159,7 +159,7 @@ async function legacyFixture(t) {
   const sqlite = path.join(source, "bridge-state.sqlite");
   db = new DatabaseSync(sqlite);
   db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE opencode_jobs (job_id TEXT, request_encrypted TEXT);");
-  db.prepare("INSERT INTO opencode_jobs VALUES (?, ?)").run("job-fixture", encrypted);
+  db.prepare("INSERT INTO opencode_jobs (rowid, job_id, request_encrypted) VALUES (9, ?, ?)").run("job-fixture", encrypted);
   const authDir = path.join(source, "opencode-data", "opencode");
   await mkdir(authDir, { recursive: true });
   const authBytes = '{"fixture":"synthetic credential"}';
@@ -186,7 +186,8 @@ test("migration previews without writing and preserves synthetic V1, V2, queue a
   try { assert.equal(v2.prepare("SELECT active FROM credential").get().active, 1); } finally { v2.close(); }
   const migrated = new DatabaseSync(path.join(destination, "bridge-state.sqlite"), { readOnly: true });
   try {
-    const row = migrated.prepare("SELECT * FROM opencode_jobs").get();
+    const row = migrated.prepare("SELECT rowid, * FROM opencode_jobs").get();
+    assert.equal(row.rowid, 9);
     assert.deepEqual(await crypto(destination).decryptQueueRequest(row.request_encrypted, row.job_id), request);
   } finally { migrated.close(); }
   assert.deepEqual(await readFile(path.join(destination, "queue-request.key")), await readFile(path.join(source, "queue-request.key")));
@@ -205,6 +206,21 @@ test("migration reports locked or conflicting state before replacing project reg
   await mkdir(destination);
   await assert.rejects(runSetup(options("--migrate-project-state", "--yes"), dependencies), /migration.*destination/i);
   assert.equal(await readFile(config, "utf8"), oldConfig);
+});
+
+test("migration with a checkpoint fallback refuses a pinned WAL snapshot before switching", {
+  skip: typeof sqlite.backup === "function",
+}, async (t) => {
+  const { options, dependencies, config, oldConfig, source, db } = await legacyFixture(t);
+  const reader = new DatabaseSync(path.join(source, "bridge-state.sqlite"), { readOnly: true });
+  try {
+    reader.exec("BEGIN");
+    reader.prepare("SELECT COUNT(*) FROM opencode_jobs").get();
+    db.exec("CREATE TABLE fixture_committed_after_snapshot (value TEXT)");
+    await assert.rejects(runSetup(options("--migrate-project-state", "--yes"), dependencies), /migration.*locked/i);
+    assert.equal(await readFile(config, "utf8"), oldConfig);
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get("fixture_committed_after_snapshot"));
+  } finally { reader.close(); }
 });
 
 test("interrupted migration before registration leaves the legacy installation recoverable", async (t) => {

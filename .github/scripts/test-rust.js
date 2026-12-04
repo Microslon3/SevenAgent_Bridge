@@ -10,7 +10,8 @@ const configurations = {
   core: {
     crate: "bridge-core", binary: "bridge-core", binaryKey: "CODEX_OPENCODE_RUST_CORE",
     suites: ["opencode-rust-metrics.test.js", "git-patch-rust.test.js", "validation-rust-admission.test.js",
-      "native-core-resident.test.js", "rust-mcp-stdio.test.js", "property-locks.js"],
+      "native-core-resident.test.js", "rust-mcp-stdio.test.js", "property-locks.js",
+      "queue-ownership-rust.test.js", "queue-heartbeat-rust.test.js", "queue-recovery-rust.test.js"],
   },
   "windows-guard": {
     crate: "windows-process-guard", binary: "bridge-windows-process-guard", binaryKey: "BRIDGE_TEST_WINDOWS_PROCESS_GUARD",
