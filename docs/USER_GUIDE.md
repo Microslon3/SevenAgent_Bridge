@@ -234,10 +234,13 @@ starts and `provider.route_transport` after execution. These events contain the
 approved origin and request counts. Credentials, request bodies, URL paths and
 redirect destinations stay out of these events.
 
-This mode currently serves OpenCode 1.18.32 read jobs with concrete `scope.read`
-files, including queued jobs. Other execution routes refuse payload dispatch
-while the policy is set. Retries reuse the job's approved route policy and check
-the effective configuration again. Automatic model fallback is disabled in this mode.
+This mode supports direct and queued read jobs with concrete `scope.read` files
+in OpenCode 1.18.32. Managed roles with unrestricted `read`, `glob` and `grep`
+permissions can also read the repository with those tools. A read job with
+forbidden paths must enumerate its permitted files in `scope.read`. Other
+execution routes refuse payload dispatch while the policy is set. Retries reuse
+the job's approved route policy and check the effective configuration again.
+Automatic model fallback is disabled in this mode.
 The queue binds new jobs to the policy at submission and requires the same policy
 on the executing worker.
 `CODEX_OPENCODE_MODEL_ALLOWLIST` continues to authorize model overrides and is

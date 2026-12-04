@@ -86,6 +86,74 @@ test("scoped jobs keep their admission policy and refuse unattested delegation",
   assert.equal(denied.agentNeverStarted, true);
 });
 
+test("strict repository reading admits search tools and rejects other execution modes", async t => {
+  const key = "CODEX_OPENCODE_PROVIDER_ROUTES";
+  const original = process.env[key];
+  t.after(() => {
+    if (original === undefined) delete process.env[key];
+    else process.env[key] = original;
+  });
+  process.env[key] = JSON.stringify([approved]);
+  const runtime = createOpenCodeRunRuntime({ CONFIG: { openCodeCliMajor: "1", readOnlyRetryMaxElapsedMs: 1000 },
+    nowMs: Date.now, timeoutForAgent: () => 1000, maxReadOnlyAgentRetries: 0,
+    isManagedReadOnlyAgent: agent => agent === "explore",
+    readAgentDebugMetadata: async () => ({ ok: true, metadata: { provider: "demo", model: "review", repositoryReadToolsAllowed: true } }),
+    allowlistedModelOverride: () => null, applyModelOverrideToMetadata: metadata => metadata,
+    commandShape: () => "opencode", emptyOpenCodeUsage: () => ({}), logEvent: () => {}, mergeHeavyToolCalls: () => [],
+    providerSlotWaitStorage: { getStore: () => null },
+  });
+  const plan = { lockType: "read", scopeContract: { requiredTools: ["grep", "read"] } };
+  const run = (lockPlan, agent = "explore") => runtime.runOpenCodeWithPolicy(agent, "fixture task", process.cwd(), true, lockPlan);
+  assert.equal((await run(plan)).exitCode, 0);
+  assert.equal((await run({ ...plan, scopeContract: { requiredTools: ["bash"] } })).errorType, "required_tools_unavailable");
+  assert.equal((await run({ ...plan, scopeContract: { scope: { forbidden: ["private/"] } } })).errorType, "scope_read_requires_explicit_files");
+  assert.equal((await run({ ...plan, lockType: "write" }, "builder")).errorType, "provider_route_runner_unsupported");
+  assert.equal((await run({ ...plan, orchestratorMode: "contractor" })).errorType, "provider_route_runner_unsupported");
+  assert.equal((await run({ ...plan, sanitizedWorkspace: { root: process.cwd() } })).errorType, "provider_route_runner_unsupported");
+  assert.equal((await run(plan, "unmanaged")).errorType, "provider_route_runner_unsupported");
+  const restricted = await runtime.runOpenCodeWithPolicy("explore", "fixture task", process.cwd(), true, plan, 1000, {
+    agentMetadata: { ok: true, metadata: { provider: "demo", model: "review", repositoryReadToolsAllowed: false } },
+  });
+  assert.equal(restricted.errorType, "provider_route_reader_policy_unverified");
+});
+
+test("repository reader retries reattest the original provider route and close each gateway", async t => {
+  const key = "CODEX_OPENCODE_PROVIDER_ROUTES";
+  const original = process.env[key];
+  t.after(() => {
+    if (original === undefined) delete process.env[key];
+    else process.env[key] = original;
+  });
+  process.env[key] = JSON.stringify([approved]);
+  const metadata = { provider: "demo", model: "review", canEdit: false, canDelegate: false,
+    externalDirectoryDenied: true, repositoryReadToolsAllowed: true };
+  const attested = [];
+  let closed = 0;
+  let retries = 0;
+  const runtime = createOpenCodeRunRuntime({ CONFIG: { openCodeCliMajor: "1", readOnlyRetryMaxElapsedMs: 1000, readOnlyRetryBaseDelayMs: 1 },
+    nowMs: Date.now, timeoutForAgent: () => 1000, maxReadOnlyAgentRetries: 1, isManagedReadOnlyAgent: () => true,
+    allowlistedModelOverride: () => null, applyModelOverrideToMetadata: value => value,
+    commandShape: () => "opencode", openCodeRunArgs: () => [], openCodeCommandLineLengthError: () => "",
+    createAttestedReadRuntime: async ({ routes, readScope }) => {
+      assert.equal(readScope, null);
+      return { root: "fixture runtime", attestProvider: async () => { attested.push(routes[0].origin); return true; },
+        attest: async () => true, routeGateway: { evidence: () => ({}), close: async () => { closed += 1; } } };
+    },
+    wipeIsolatedOpenCodeRuntime: async () => ({ ok: true }),
+    acquireProviderLease: async () => ({ ok: false, errorType: "opencode_transient_provider_error" }),
+    providerSlotWaitStorage: { getStore: () => null }, providerKeyForMetadata: () => "demo", modelPauseKeyForMetadata: () => "demo/review",
+    isTimeoutResult: () => false, logEvent: () => {}, mergeHeavyToolCalls: () => [],
+    delayWithSignal: async () => { retries += 1; process.env[key] = JSON.stringify([{ ...approved, origin: "https://next.example" }]); },
+    runSpawnCommand: () => assert.fail("a failed lease must prevent payload dispatch"),
+  });
+  const result = await runtime.runOpenCodeWithPolicy("explore", "fixture task", process.cwd(), false, { lockType: "read" }, 1000,
+    { agentMetadata: { ok: true, metadata } });
+  assert.equal(result.retryAttempt, 1);
+  assert.equal(retries, 1);
+  assert.equal(closed, 2);
+  assert.deepEqual(attested, [approved.origin, approved.origin]);
+});
+
 test("effective provider cannot change the hostname, HTTPS port, scheme, adapter or wire model", () => {
   for (const baseURL of ["https://substitute.example/v1", "https://provider.example:444/v1", "http://provider.example/v1",
     "https://name:secret@provider.example/v1", "https://provider.example/v1?secret=yes"]) {

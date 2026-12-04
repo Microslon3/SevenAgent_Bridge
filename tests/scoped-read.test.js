@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, lstat, writeFile, readFile, readdir, link, symlink, ren
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { projectReadScope, scopedReadPolicy, verifyScopedReader } from "../lib/scoped-read.js";
+import { projectReadScope, repositoryReadPolicy, repositoryReadToolsAllowed, scopedReadPolicy, verifyRepositoryReader, verifyScopedReader } from "../lib/scoped-read.js";
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "bridge-scoped-read-")));
@@ -94,4 +94,32 @@ test("effective reader attestation rejects later rules, model drift and missing 
   const declaredOutput = { ...effective, permission: [...effective.permission, output] };
   assert.equal(verifyScopedReader(declaredOutput, "explore", expected, files, output.pattern), true);
   assert.equal(verifyScopedReader(declaredOutput, "explore", expected, files, "/different/path/*"), false);
+});
+
+test("repository reader attestation allows only read and search with no external directory access", () => {
+  assert.deepEqual(repositoryReadPolicy(), { "*": "deny", read: "allow", glob: "allow", grep: "allow" });
+  const expected = { mode: "all", provider: "route", model: "fixture" };
+  const effective = { name: "explore", mode: "all", model: { providerID: "route", modelID: "fixture" },
+    tools: { read: true, glob: true, grep: true, bash: false }, permission: [
+      { permission: "*", pattern: "*", action: "deny" },
+      ...["read", "glob", "grep"].map(permission => ({ permission, pattern: "*", action: "allow" })),
+    ] };
+  assert.equal(verifyRepositoryReader(effective, "explore", expected), true);
+  assert.equal(verifyRepositoryReader({ ...effective, tools: { ...effective.tools, bash: true } }, "explore", expected), false);
+  assert.equal(verifyRepositoryReader({ ...effective, tools: { ...effective.tools, grep: false } }, "explore", expected), false);
+  assert.equal(verifyRepositoryReader({ ...effective, permission: [...effective.permission,
+    { permission: "external_directory", pattern: "*", action: "allow" }] }, "explore", expected), false);
+  assert.equal(verifyRepositoryReader({ ...effective, permission: [...effective.permission,
+    { permission: "edit", pattern: "*", action: "allow" }] }, "explore", expected), false);
+});
+
+test("the original role must permit each repository read tool without a later restriction", () => {
+  const tools = { read: true, glob: true, grep: true };
+  const rule = (permission, pattern, action) => ({ permission, pattern, action });
+  const allow = rule("*", "*", "allow");
+  assert.equal(repositoryReadToolsAllowed({ tools, permission: [allow, rule("bash", "*", "deny")] }), true);
+  assert.equal(repositoryReadToolsAllowed({ tools, permission: [allow, rule("read", "*.secret", "deny")] }), false);
+  assert.equal(repositoryReadToolsAllowed({ tools, permission: [allow, rule("g*", "*", "ask")] }), false);
+  assert.equal(repositoryReadToolsAllowed({ tools, permission: [allow, rule("*", "*", "deny")] }), false);
+  assert.equal(repositoryReadToolsAllowed({ tools: { ...tools, grep: false }, permission: [allow] }), false);
 });
