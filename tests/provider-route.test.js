@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { createLoggingRuntime } from "../lib/logging.js";
 import { createOpenCodeRunRuntime } from "../lib/opencode-run.js";
@@ -408,6 +409,114 @@ test("transport forwards only approved requests and stops after a redirect", asy
   assert.equal((await post()).status, 403);
   assert.equal(forwarded.length, 2);
   assert.deepEqual(gateway.evidence(), { ...approved, sent: 2, accepted: 1, blocked: "provider_route_redirect_blocked" });
+});
+
+test("an admitted fallback spends the same usage reservation chain and caps outbound generation", async t => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "bridge-budget-route-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const primary = { ...approved, provider: "opencode", model: "muse-spark-1.3-contributor-free", outputTokenLimitField: "max_completion_tokens" };
+  const fallback = { ...approved, provider: "google", model: "antigravity-gemini-3.8-flash", automaticFallback: true, outputTokenLimitField: "max_tokens" };
+  const routes = JSON.stringify([primary, fallback]);
+  const rates = Object.fromEntries([primary, fallback].map(route => [`${route.provider}/${route.model}`,
+    { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 2_000_000 }]));
+  const values = { CODEX_OPENCODE_PROVIDER_ROUTES: routes, CODEX_OPENCODE_BUILDER_MODEL_FALLBACK: "true",
+    CODEX_OPENCODE_USAGE_TARIFFS: JSON.stringify({ version: "fixture-v1", rates }) };
+  for (const [key, value] of Object.entries(values)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  const task = "BUDGET_FIXTURE_PRIVATE_TASK";
+  const forwarded = [];
+  const operationRecords = [];
+  let gateway, active;
+  let payloads = 0;
+  const observer = (endpoint, settings, onReply) => {
+    const chunks = [];
+    const upstream = new Writable({ write(chunk, _encoding, done) { chunks.push(chunk); done(); } });
+    upstream.setTimeout = () => {};
+    upstream.once("finish", () => {
+      assert.equal(settings.headers.authorization, "Bearer BUDGET_FIXTURE_PRIVATE_BEARER");
+      forwarded.push(JSON.parse(Buffer.concat(chunks).toString()));
+      const reply = Readable.from(['{"ok":true}']);
+      reply.statusCode = 200;
+      reply.headers = { "content-type": "application/json" };
+      onReply(reply);
+    });
+    return upstream;
+  };
+  const runtime = createOpenCodeRunRuntime({ CONFIG: { openCodeCliMajor: "1" }, nowMs: Date.now,
+    openLockDb: async () => new DatabaseSync(path.join(root, "ledger.sqlite")), closeDb: db => db.close(),
+    timeoutForAgent: () => 10_000, isManagedWriter: () => true,
+    allowlistedModelOverride: requirement => requirement?.provider === "google" ? requirement : null,
+    applyModelOverrideToMetadata: (value, override) => override ? { ...value, ...override } : value,
+    effectiveReadOnlyMetadataError: () => null,
+    commandShape: () => "opencode [private stdin]", openCodeRunArgs: () => [], openCodeCommandLineLengthError: () => "",
+    createAttestedOpenCodeRuntime: async ({ routes: current, metadata, modelRequirement }) => {
+      active = current.find(route => route.provider === metadata.provider);
+      const approved = attestProviderRoute(current, metadata, modelRequirement, { provider: { [active.provider]: {
+        npm: ROUTE_ADAPTER, options: { baseURL: active.origin }, models: { [active.model]: { name: active.model } },
+      } } });
+      gateway = await startProviderRouteGateway({ ...approved, apiKeyEnv: "FIXTURE_BEARER" }, {
+        readEnv: () => "BUDGET_FIXTURE_PRIVATE_BEARER", request: observer,
+      });
+      return { root: "runtime", env: {}, attestProvider: async () => true, attest: async () => true, routeGateway: gateway };
+    },
+    wipeIsolatedOpenCodeRuntime: async () => ({ ok: true }),
+    providerSlotWaitStorage: { getStore: () => null }, providerKeyForMetadata: value => value.provider,
+    modelPauseKeyForMetadata: () => "", logEvent: (_level, event, data) => operationRecords.push({ event, data }),
+    acquireProviderLease: async () => ({ ok: true, lease: { expiresAt: Date.now() + 60_000 } }),
+    startProviderLeaseHeartbeat: () => Object.assign(async () => {}, { signal: new AbortController().signal }),
+    combineAbortSignals: signals => AbortSignal.any(signals.filter(Boolean)), releaseProviderLease: async () => {},
+    agentIdleTimeoutForModel: () => 0, clearAgentActivity: () => {}, isTimeoutResult: () => false,
+    summarizeStderr: value => value, applyRateLimitOutcome: () => {}, parseDependencyRequest: () => ({}),
+    detectsOpenCodeFallback: () => false,
+    classifyResultError: result => result.exitCode ? "opencode_transient_provider_error" : "",
+    inspectOpenCodeEventStream: async stdout => stdout.includes("ses_primary")
+      ? { finalText: "", streamIntegrity: "valid", usage: { inputCount: 6 } }
+      : { finalText: "fixture completed", finalResponseDetected: true, streamIntegrity: "valid", usage: { inputCount: 4, outputCount: 2 } },
+    runSpawnCommand: async (_command, _args, _cwd, _timeout, _env, options) => {
+      payloads += 1;
+      const first = active.provider === primary.provider;
+      const sent = await fetch(`${gateway.baseURL}/chat/completions`, { method: "POST",
+        headers: { authorization: `Bearer ${gateway.token}` },
+        body: JSON.stringify({ model: active.model, messages: [{ role: "user", content: options.stdinText }] }) });
+      assert.equal(sent.status, 200);
+      await sent.text();
+      const event = JSON.stringify({ type: "step_finish", sessionID: first ? "ses_primary" : "ses_fallback",
+        part: { id: "prt_fixture", tokens: { input: first ? 6 : 4, output: first ? 0 : 2 }, cost: first ? 0.000015 : 0 } });
+      options.stdoutLineWatch(event);
+      options.stdoutLineWatch(event);
+      return { stdout: event, stderr: "", exitCode: first ? 1 : 0, treeTerminationConfirmed: true,
+        childStartedAtMs: Date.now() - 10, childFinishedAtMs: Date.now() };
+    },
+  });
+  const metadata = { provider: primary.provider, model: primary.model, variant: "high", canEdit: true, protectedEditsDenied: true };
+  const lockPlan = { lockType: "write", allowedEdits: ["src/allowed.txt"], scopeContract: {
+    usageBudget: { currency: "USD", limits: { attempts: 2, totalTokens: 25, outputTokens: 12, costMicros: 10_000 } },
+  } };
+  const run = () => runtime.runOpenCodeWithPolicy("builder", task, path.join(root, "worktree"), false, lockPlan, 10_000,
+    { agentMetadata: { ok: true, metadata }, targetCwd: root, writerWorktree: path.join(root, "worktree"), usageBudgetJobId: "same-logical-job" });
+
+  const result = await run();
+  assert.equal(result.errorType, "", JSON.stringify(result));
+  assert.equal(result.modelFallbackStarted, true);
+  assert.equal(result.usageBudget.attempts, 2);
+  assert.equal(result.usageBudget.spent.totalCount, 12);
+  assert.equal(result.usageBudget.reportedCostMicros, 15);
+  assert.equal(result.usageBudget.estimatedCostMicros, 8);
+  assert.deepEqual(result.usageBudget.tariffVersions, ["fixture-v1"]);
+  assert.equal(forwarded[0].max_completion_tokens, 12);
+  assert.equal(forwarded[1].max_tokens, 12);
+  assert.equal(forwarded[0].messages[0].content, task);
+  const exhausted = await run();
+  assert.equal(exhausted.errorType, "usage_budget_exhausted");
+  assert.equal(exhausted.agentNeverStarted, true);
+  assert.equal(exhausted.usageBudget.attempts, 2);
+  assert.equal(payloads, 2);
+  assert.throws(() => asPolicy({ ...primary, origin: "https://provider.example?key=BUDGET_FIXTURE_PRIVATE_URL" }), error =>
+    error.errorType === "provider_route_policy_invalid" && !error.message.includes("BUDGET_FIXTURE_PRIVATE_URL"));
+  assert.doesNotMatch(JSON.stringify({ result, exhausted, operationRecords }), /BUDGET_FIXTURE_PRIVATE_/);
 });
 
 test("the default operations log preserves route admission and transport as separate events", async t => {
