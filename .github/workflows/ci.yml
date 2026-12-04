@@ -161,7 +161,9 @@ jobs:
       - name: Verify durable usage budgets and provider fallback
         env:
           TMPDIR: ${{ runner.temp }}
-        run: node --test tests/usage-budget.test.js tests/provider-route.test.js
+        run: |
+          node --test tests/usage-budget.test.js tests/provider-route.test.js
+          node bin/verify-isolated.js --node tests/review-tools-list-budget.js
 
       - name: Verify private stdin and standalone OpenCode launch on Windows
         if: runner.os == 'Windows' && matrix.node == '22.13.0'

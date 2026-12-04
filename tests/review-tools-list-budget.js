@@ -156,7 +156,7 @@ function compareConstraints(visible, raw, location) {
       assert.deepEqual(value, raw[key], `${location}.${key} changed beyond advertisement cleanup`);
     }
   }
-  if (location.endsWith(".previewReceipt")) return;
+  if (location.endsWith(".previewReceipt") || location.endsWith(".scopeContract.usageBudget")) return;
   // Removing an object from the advertisement is explicit; constraints on remaining fields are retained.
   for (const key of ["type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "pattern", "minItems", "maxItems", "additionalProperties"])
     if (Object.hasOwn(raw, key)) assert.deepEqual(visible[key], raw[key], `${location}.${key} disappeared`);
@@ -187,12 +187,19 @@ test("remaining advertised fields retain their nested constraints; repeated jobs
 
 test("B-213: delegation fields, full detail and contractor discovery stay advertised on each relevant tool", () => {
   const jobFields = ["agent", "task", "cwd", "write", "lockMode", "lockedPaths", "allowedEdits", "validationCommand", "scopeContract", "codexProfile"];
-  const scopeFields = ["mode", "read", "write", "allowedEdits", "forbidden", "validationCommand"];
+  const scopeFields = ["mode", "read", "write", "allowedEdits", "forbidden", "validationCommand", "usageBudget"];
   for (const name of ["run_opencode_agent", "enqueue_opencode_job", "create_multi_agent_pipeline"]) {
     const tool = advertisedTools.get(name);
     const schema = name === "create_multi_agent_pipeline" ? tool.inputSchema.properties.jobs.items : tool.inputSchema;
     for (const field of jobFields) assert.ok(Object.hasOwn(schema.properties, field), `${name} lost ${field}`);
     for (const field of scopeFields) assert.ok(Object.hasOwn(schema.properties.scopeContract.properties, field), `${name} lost scopeContract.${field}`);
+    assert.match(schema.properties.scopeContract.properties.usageBudget.description, /docs\/USER_GUIDE\.md#usage-budgets/);
+    const registeredInput = registered[name].inputSchema;
+    const registeredJob = name === "create_multi_agent_pipeline" ? registeredInput.shape.jobs.element : registeredInput;
+    const scopedBudget = usageBudget => ({ ...readJob, scopeContract: { ...readJob.scopeContract, usageBudget } });
+    assert.equal(registeredJob.safeParse(scopedBudget({ limits: { totalTokens: 10 } })).success, true);
+    assert.equal(registeredJob.safeParse(scopedBudget({ limits: { costMicros: 10 } })).success, false);
+    assert.equal(registeredJob.safeParse(scopedBudget({ limits: { extra: 10 } })).success, false);
   }
   for (const name of ["run_opencode_parallel", "validate_delegation_plan"]) {
     const items = advertisedTools.get(name).inputSchema.properties.jobs.items;
