@@ -87,6 +87,32 @@ comparisons.
 node bin/bridge-benchmark.js compare baseline.json candidate.json --out delta.json
 ```
 
+### SQLite queue reads and writer contention
+
+Use the history scenario above for MCP round-trip latency. To isolate the SQLite
+queue query and compare it with another checkout, run the companion fixture
+from the candidate checkout. Install dependencies in both checkouts using
+`npm ci --ignore-scripts` and use the same Node.js binary for each pair.
+
+```sh
+node bin/benchmarks/queue-read.js --source /path/to/baseline --out queue-baseline.json
+node bin/benchmarks/queue-read.js --source /path/to/candidate --out queue-candidate.json
+```
+
+Each run seeds 5,000 completed jobs and reads the latest 100. It discards ten
+warm-up queries, measures 80 normal reads, then measures five reads with a
+separate writer holding an uncommitted transaction for up to 450 ms. The two
+reports should have matching `resultSha256` values before comparing timings.
+`opens` counts handles created by the production state opener. `readsWithCommits`
+counts reads after which an independent observer sees a change in SQLite's
+`data_version`. The timer reports event-loop delay in the process running the
+queue query. The entire fixture uses local SQLite and requires no provider.
+
+The regression test also checks that warmed queries leave the instance lease
+untouched, see subsequent commits and reject invalid state paths. To roll back
+an affected caller independently, restore `openLockDb` for that caller and keep
+the remaining read and write paths in place.
+
 The comparison validates identical fixture settings, cases, outcomes and output
 digests before reporting per-mode p50/p95. Compare short CI runs for
 correctness and operation counts. Use repeated larger local runs for time or

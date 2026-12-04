@@ -158,12 +158,23 @@ jobs:
         env:
           BRIDGE_BENCH_TEST_REPORT: .test-logs/bridge-benchmark.json
         run: node --test tests/bridge-benchmark.test.js
+      - name: Verify warmed SQLite queue queries under writer contention
+        shell: bash
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          node --test tests/queue-read-only.test.js
+          node bin/benchmarks/queue-read.js --samples 3 --out .test-logs/bridge-queue-read.json
       - name: Publish benchmark evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: bridge-benchmark-${{ matrix.os }}
-          path: .test-logs/bridge-benchmark.json
+          path: |
+            .test-logs/bridge-benchmark.json
+            .test-logs/bridge-queue-read.json
           if-no-files-found: error
           retention-days: 14
           include-hidden-files: true
