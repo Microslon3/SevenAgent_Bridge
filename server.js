@@ -181,6 +181,7 @@ import { createIntegrationJournalRuntime } from "./lib/integration-journal.js";
 import { createIntegrationPreviewRuntime } from "./lib/integration-preview.js";
 import { createIntegrationCleanupRuntime } from "./lib/integration-cleanup.js";
 import { createQueueLeaseRuntime } from "./lib/queue/leases.js";
+import { createQueueClaimRuntime } from "./lib/queue/claim.js";
 import { createExecuteJobRuntime } from "./lib/execute-job.js";
 import { createOrchestratorPolicyRuntime } from "./lib/orchestrator-policy.js";
 import { createJobDiscoveryRuntime } from "./lib/job-discovery.js";
@@ -2891,7 +2892,7 @@ const { lockPaths, conflictsWithActiveLock, makeLockId, makeLockToken, lockTable
 
 const statePruneTimes = new Map();
 
-const { reconcileStaleQueueRecords, releaseQueueJobLocks, processIsAlive, renewPersistedQueueRecordLease, createQueueWaitOwnershipProbe, QUEUE_PRE_EXECUTION_STATUSES, reacquirePersistedQueueRecordLease, queueOwnershipLossError, clearQueueLeaseFence, loseQueueOwnership, resetQueueLeaseFence, noteQueueLeaseRenewalFailure, assertQueueRecordDurableOwnership, renewQueueRecordDurableOwnership, heartbeatKnownQueueState, ensureQueueHeartbeatTimer, pruneInMemoryState, sqliteUsedBytes, stateCapacityError, prunePersistedState, maintainKnownStateDatabases, ensureStateMaintenanceTimer } = createQueueLeaseRuntime({ wakeQueue: () => scheduleQueue(), BRIDGE_INSTANCE_ID, CONFIG, KNOWN_STATE_DB_PATHS, PIPELINE_RUNS, QUEUE_JOBS, closeDb, effectiveQueueMode, expireLocksFromDb, foreignQueueWorkerPresence: (dbPath) => foreignQueueWorkerPresence(dbPath), logEvent, openLockDb, propagatePipelineTerminalInTransaction, scheduleQueueRetryPolicy: (...args) => scheduleQueueRetryPolicy(...args), stateDbPath, statePruneTimes });
+const { reconcileStaleQueueRecords, recoverStaleQueueRecords, releaseQueueJobLocks, processIsAlive, renewPersistedQueueRecordLease, createQueueWaitOwnershipProbe, QUEUE_PRE_EXECUTION_STATUSES, reacquirePersistedQueueRecordLease, queueOwnershipLossError, clearQueueLeaseFence, loseQueueOwnership, resetQueueLeaseFence, noteQueueLeaseRenewalFailure, assertQueueRecordDurableOwnership, renewQueueRecordDurableOwnership, heartbeatKnownQueueState, ensureQueueHeartbeatTimer, pruneInMemoryState, sqliteUsedBytes, stateCapacityError, prunePersistedState, maintainKnownStateDatabases, ensureStateMaintenanceTimer } = createQueueLeaseRuntime({ wakeQueue: () => scheduleQueue(), BRIDGE_INSTANCE_ID, CONFIG, KNOWN_STATE_DB_PATHS, PIPELINE_RUNS, QUEUE_JOBS, closeDb, effectiveQueueMode, expireLocksFromDb, foreignQueueWorkerPresence: (dbPath) => foreignQueueWorkerPresence(dbPath), logEvent, openLockDb, propagatePipelineTerminalInTransaction, runNativeCore: runBridgeNativeCore, scheduleQueueRetryPolicy: (...args) => scheduleQueueRetryPolicy(...args), stateDbPath, statePruneTimes });
 
 
 async function normalizeJobCwd(job) {
@@ -2990,7 +2991,7 @@ async function migrateLegacyEncryptedState(db, dbPath) {
 
 const { directRunAuditStore, abortSignalErrorType, combineAbortSignals, validateDelegationPlanInputs, findActiveLockConflict, prepareDelegationJobs, formatDelegationPlanJob } = registerLockAndStatusTools({ externalRunnerSelection, withProjectRootCache, providerSlotWaitStorage, attestationCacheStatus, attachRetainedWorktree, continueWorktreeJobError: (...args) => continueWorktreeJobError(...args), BRIDGE_INSTANCE_ID, BRIDGE_PROCESS_STARTED_AT, BRIDGE_RUNTIME_DIR, BRIDGE_SOURCE_SHA256, CONFIG, DEFAULT_LOCK_TTL_MS, DEFAULT_SUBAGENT_PROXY_AGENT, GLOBALLY_REQUIRED_MANAGED_AGENTS, GLOBAL_BRIDGE_STATE_DIR, MAX_LOCK_TTL_MS, MCP_CONTRACTOR_ORCHESTRATOR_AGENT, MCP_ORCHESTRATOR_AGENT, MCP_SANITIZED_READER_AGENT, OPENCODE_AGENT_DIR, OPENCODE_EXE, OPENCODE_SKILL_DIR, QUEUE_JOBS, VALIDATION_PREFLIGHT_FIX, acquireHardLock, agentIdleTimeoutStatusLine, agentMetadataPolicyOptions, allowlistedModelOverride, applyModelOverrideToMetadata, assessQueuePlan, attestContractorNestedAgents, availableAgentLabels, bridgeSourceFreshness, bridgeSourceFreshnessLines, clearAttestationCache, closeDb, commandShape, compactQueueJobLines: (...args) => compactQueueJobLines(...args), conflictPathsFromConflict, conflictsWithActiveLock, contractorAuthorizationToken: (...args) => contractorAuthorizationToken(...args), decryptIntegrationJournalBytes, describeConcurrencyLimits, diagnoseJobView: (...args) => diagnoseJobView(...args), dirtyCheckpointDetails, directExecutionLockConflictDetails: (...args) => directExecutionLockConflictDetails(...args), effectiveContractorAuthorizationSha256: (...args) => effectiveContractorAuthorizationSha256(...args), effectiveQueueMode, effectiveQueueWriteConflictPolicy, effectiveReadOnlyMetadataError, encryptIntegrationJournalBytes, enqueueQueueJob, executeOpenCodeJob: (...args) => executeOpenCodeJob(...args), prepareOpenCodeJob: (...args) => prepareOpenCodeJob(...args), shouldUseWorktree, formatAgentLockList, formatLockExpiry, formatRejectedExecution, hardLockPathsForPlan, integrationJournalDiagnosis, jobAgentRuntime: (...args) => jobAgentRuntime(...args), jobInputShape, listAvailableAgents, listLocks, listPersistedPipelineRecords: (...args) => listPersistedPipelineRecords(...args), queryPersistedPipelineRecords: (...args) => queryPersistedPipelineRecords(...args), listPersistedQueueRecords: (...args) => listPersistedQueueRecords(...args), queryPersistedQueueRecords: (...args) => queryPersistedQueueRecords(...args), listRetainedWorktreeArtifacts: (...args) => listRetainedWorktreeArtifacts(...args), makeQueueJobId, managedSkillSourceEvidence, normalizeJobCwd, nowMs, openLockDb, parallelBatchCapacityError: (...args) => parallelBatchCapacityError(...args), parallelProviderKeys: (...args) => parallelProviderKeys(...args), pipelineOwnedByThisInstance: (...args) => pipelineOwnedByThisInstance(...args), providerCapacitySnapshot, queueAgentActivity, queueCapacityReport, queueMemoryGate, queueMemoryStatusLines, queueMemoryWaitingJobs, queueOnlyOptionsError: (...args) => queueOnlyOptionsError(...args), queueRecordSnapshot: (...args) => queueRecordSnapshot(...args), readAgentDebugMetadata, readOnlyRoutingPolicyError: (...args) => readOnlyRoutingPolicyError(...args), recordMatchesProject, refreshRuntimeConcurrency, releaseHardLock, reservedLockAgentError, resolveProjectStateRoot, retainedWorktreeView: (...args) => retainedWorktreeView(...args), runCommand, safeOpenCodeCommand, sanitizedAgentMetadataError, sanitizedDiscoveryContext: (...args) => sanitizedDiscoveryContext(...args), sanitizedRoutingPolicyError, sanitizedWorkspaceSchema, server, summarizeStderr, timeoutForAgent, userAuthorizedOrchestrator: (...args) => userAuthorizedOrchestrator(...args), validateParallelWritePlan: (...args) => validateParallelWritePlan(...args), validateSingleLockPlan: (...args) => validateSingleLockPlan(...args), validationCommandPreflightError, verifyExternalPluginPolicy, verifyJobWorkspaceReadiness, verifySanitizedJobsBeforeDiscovery: (...args) => verifySanitizedJobsBeforeDiscovery(...args), verifySanitizedWorkspace, externalRunnerStatusLines: (...args) => externalRunnerStatusLines(...args) });
 
-const { listRetainedWorktreeArtifacts, QUEUE_JOB_RUNNING_STATUSES, retainedWorktreeView, directRunView, diagnoseJobView, ESSENTIAL_QUEUE_JOB_FIELDS, essentialQueueJobView, queueTimedOutWriterNote, compactQueueJobLines, formatToolRefusal, formatConcurrencyChange } = registerJobTools({ releaseFinishedQueueDetails: (record) => releaseFinishedQueueDetails(record), providerSlotWaitingJobs, BRIDGE_INSTANCE_ID, CONFIG, MAX_GLOBAL_WORKER_LIMIT, MAX_RUNTIME_CONCURRENCY_LIMIT, QUEUE_JOBS, RETAINED_WORKTREE_STATUSES, assessQueuePlan, authoritativeQueueRecord: (...args) => authoritativeQueueRecord(...args), cancelPersistedQueueJob: (...args) => cancelPersistedQueueJob(...args), closeDb, describeConcurrencyLimits, directRunAuditStore, effectiveBridgeStateDirectory, effectiveQueueMode, formatIdleDuration, formatOpenCodeUsage, logEvent, nowMs, openLockDb, pauseProvider, persistQueueRecord: (...args) => persistQueueRecord(...args), processIsAlive, queueAgentActivity, queueRecordSnapshot: (...args) => queueRecordSnapshot(...args), queueRunStage, readPersistedQueueRecord: (...args) => readPersistedQueueRecord(...args), reconcileParentPipelineAfterQueueTerminal: (...args) => reconcileParentPipelineAfterQueueTerminal(...args), reconcileStaleQueueRecords, recordMatchesProject, requeueQueueJob: (...args) => requeueQueueJob(...args), resolveProjectStateRoot, resumeProvider, scheduleQueue: (...args) => scheduleQueue(...args), server, setRuntimeConcurrency, timedOutWriterNote });
+const { listRetainedWorktreeArtifacts, QUEUE_JOB_RUNNING_STATUSES, retainedWorktreeView, directRunView, diagnoseJobView, ESSENTIAL_QUEUE_JOB_FIELDS, essentialQueueJobView, queueTimedOutWriterNote, compactQueueJobLines, formatToolRefusal, formatConcurrencyChange } = registerJobTools({ releaseFinishedQueueDetails: (record) => releaseFinishedQueueDetails(record), providerSlotWaitingJobs, BRIDGE_INSTANCE_ID, CONFIG, MAX_GLOBAL_WORKER_LIMIT, MAX_RUNTIME_CONCURRENCY_LIMIT, QUEUE_JOBS, RETAINED_WORKTREE_STATUSES, assessQueuePlan, authoritativeQueueRecord: (...args) => authoritativeQueueRecord(...args), cancelPersistedQueueJob: (...args) => cancelPersistedQueueJob(...args), closeDb, describeConcurrencyLimits, directRunAuditStore, effectiveBridgeStateDirectory, effectiveQueueMode, formatIdleDuration, formatOpenCodeUsage, logEvent, nowMs, openLockDb, pauseProvider, persistQueueRecord: (...args) => persistQueueRecord(...args), processIsAlive, queueAgentActivity, queueRecordSnapshot: (...args) => queueRecordSnapshot(...args), queueRunStage, readPersistedQueueRecord: (...args) => readPersistedQueueRecord(...args), reconcileParentPipelineAfterQueueTerminal: (...args) => reconcileParentPipelineAfterQueueTerminal(...args), recoverStaleQueueRecords, recordMatchesProject, requeueQueueJob: (...args) => requeueQueueJob(...args), resolveProjectStateRoot, resumeProvider, scheduleQueue: (...args) => scheduleQueue(...args), server, setRuntimeConcurrency, timedOutWriterNote });
 
 registerPipelineTools({ INTEGRATION_QUARANTINE_RESOLUTION_MODES, OPERATOR_CLI_ENV, PIPELINE_RUNS, VALIDATION_PREFLIGHT_FIX, activatePipelineBatch, authoritativePipelineRecord: (...args) => authoritativePipelineRecord(...args), claimPersistedPipeline: (...args) => claimPersistedPipeline(...args), createPipelinePlan: (...args) => createPipelinePlan(...args), effectiveQueueMode, enqueueQueueJob, finalizePipelineRecord: (...args) => finalizePipelineRecord(...args), formatIntegrationQuarantineResolution, formatRejectedExecution, listPersistedPipelineRecords: (...args) => listPersistedPipelineRecords(...args), loadProjectAgentPolicy, normalizeJobCwd, persistPipelineRecord: (...args) => persistPipelineRecord(...args), pipelineOwnedByThisInstance: (...args) => pipelineOwnedByThisInstance(...args), pipelineOwnerRejection: (...args) => pipelineOwnerRejection(...args), readPersistedPipelineChildren: (...args) => readPersistedPipelineChildren(...args), recordMatchesProject, refreshPipelineRecord: (...args) => refreshPipelineRecord(...args), resolveIntegrationQuarantine, resolveProjectStateRoot, sanitizedWorkspaceSchema, scheduleQueue: (...args) => scheduleQueue(...args), server, updatePipelineRecord: (...args) => updatePipelineRecord(...args), validationCommandPreflightError, verifySanitizedWorkspace });
 
@@ -3920,147 +3921,9 @@ function superviseQueueWorker(record, workerPromise) {
   return guarded;
 }
 
-async function claimQueueRecord(record) {
-  const heartbeatAt = new Date().toISOString();
-  const runningState = {
-    status: "running",
-    startedAt: record.startedAt || new Date().toISOString(),
-    ownerInstanceId: BRIDGE_INSTANCE_ID,
-    ownerProcessId: process.pid,
-    ownerGeneration: record.ownerGeneration || randomBytes(12).toString("hex"),
-    heartbeatAt,
-    leaseExpiresAt: new Date(Date.now() + CONFIG.queueLeaseMs).toISOString(),
-    errorType: "",
-    errorReason: "",
-    revision: Number(record.revision || 0) + 1,
-  };
-  if (effectiveQueueMode() !== "sqlite") {
-    Object.assign(record, runningState);
-    return { ok: true };
-  }
-  const db = await openLockDb(record.cwd);
-  try {
-    db.exec("BEGIN IMMEDIATE");
-    const row = db.prepare(`
-      SELECT status, revision, owner_instance_id, owner_generation, lease_expires_at, cancellation_requested_at
-      FROM opencode_jobs WHERE job_id = ?
-    `).get(record.jobId);
-    const parent = db.prepare(`
-      SELECT pipeline.pipeline_id, pipeline.status, pipeline.batch_state
-      FROM opencode_pipeline_children AS relation
-      JOIN opencode_pipelines AS pipeline ON pipeline.pipeline_id = relation.pipeline_id
-      WHERE relation.job_id = ?
-    `).get(record.jobId);
-    const parentAllowsClaim = !parent
-      || (parent.status === "running" && parent.batch_state === "released");
-    if (row && parent && parent.batch_state === "released" && parent.status !== "running"
-      && ["pending", "planned", "blocked"].includes(row.status)) {
-      const cancelledAt = new Date().toISOString();
-      const cancelled = db.prepare(`
-        UPDATE opencode_jobs
-        SET status = 'cancelled', finished_at = ?, cancellation_requested_at = ?, updated_at = ?,
-            heartbeat_at = '', lease_expires_at = '', child_process_id = 0, child_process_started_at = '',
-            record_json = json_set(
-              CASE WHEN json_valid(record_json) THEN record_json ELSE '{}' END,
-              '$.status', 'cancelled', '$.finishedAt', ?, '$.cancellationRequested', 1,
-              '$.cancellationRequestedAt', ?, '$.errorType', 'agent_cancelled'
-            ),
-            revision = revision + 1
-        WHERE job_id = ? AND status = ? AND revision = ?
-          AND owner_instance_id = ? AND owner_generation = ?
-      `).run(
-        cancelledAt,
-        cancelledAt,
-        cancelledAt,
-        cancelledAt,
-        cancelledAt,
-        record.jobId,
-        row.status,
-        Number(row.revision || 0),
-        row.owner_instance_id || "",
-        row.owner_generation || ""
-      );
-      if (Number(cancelled.changes || 0) === 1) {
-        db.exec("COMMIT");
-        Object.assign(record, {
-          status: "cancelled",
-          finishedAt: cancelledAt,
-          cancellationRequested: true,
-          cancellationRequestedAt: cancelledAt,
-          errorType: "agent_cancelled",
-          errorReason: `Parent pipeline ${parent.pipeline_id} is already ${parent.status}.`,
-          heartbeatAt: "",
-          leaseExpiresAt: "",
-          revision: Number(row.revision || 0) + 1,
-        });
-        return { ok: false, status: "cancelled", parentStatus: parent.status };
-      }
-      db.exec("ROLLBACK");
-      return { ok: false, status: "claim_lost" };
-    }
-    const claimable = row
-      && ["pending", "planned", "blocked"].includes(row.status)
-      && parentAllowsClaim
-      && row.owner_instance_id === BRIDGE_INSTANCE_ID
-      && String(row.owner_generation || "") === String(record.ownerGeneration || "")
-      && Number(row.revision || 0) === Number(record.revision || 0)
-      && Date.parse(row.lease_expires_at || "") > Date.parse(heartbeatAt)
-      && !row.cancellation_requested_at;
-    if (!claimable) {
-      db.exec("ROLLBACK");
-      if (row?.status === "cancelled" || row?.cancellation_requested_at) {
-        Object.assign(record, {
-          status: "cancelled",
-          cancellationRequested: true,
-          cancellationRequestedAt: row.cancellation_requested_at || record.cancellationRequestedAt || new Date().toISOString(),
-          finishedAt: record.finishedAt || new Date().toISOString(),
-          errorType: "agent_cancelled",
-          errorReason: "Cancellation won the durable claim race before execution.",
-        });
-      }
-      return { ok: false, status: row?.status || "missing" };
-    }
-    const snapshot = JSON.stringify(queueRecordDurableSummary({ ...record, ...runningState }));
-    const changed = db.prepare(`
-      UPDATE opencode_jobs
-      SET status = 'running', started_at = ?, updated_at = ?, heartbeat_at = ?, lease_expires_at = ?,
-          owner_process_id = ?, record_json = ?, revision = revision + 1
-      WHERE job_id = ? AND status = ? AND revision = ? AND owner_instance_id = ? AND owner_generation = ?
-        AND lease_expires_at > ?
-        AND (cancellation_requested_at IS NULL OR cancellation_requested_at = '')
-        AND EXISTS (
-          SELECT 1 FROM bridge_instances
-          WHERE instance_id = opencode_jobs.owner_instance_id AND lease_expires_at > ?
-        )
-    `).run(
-      runningState.startedAt,
-      heartbeatAt,
-      heartbeatAt,
-      runningState.leaseExpiresAt,
-      process.pid,
-      snapshot,
-      record.jobId,
-      row.status,
-      Number(record.revision || 0),
-      BRIDGE_INSTANCE_ID,
-      record.ownerGeneration || "",
-      heartbeatAt,
-      heartbeatAt
-    );
-    if (Number(changed.changes || 0) !== 1) {
-      db.exec("ROLLBACK");
-      return { ok: false, status: "claim_lost" };
-    }
-    db.exec("COMMIT");
-    Object.assign(record, runningState);
-    return { ok: true };
-  } catch (error) {
-    try { db.exec("ROLLBACK"); } catch { /* Preserve original claim error. */ }
-    throw error;
-  } finally {
-    closeDb(db);
-  }
-}
+const claimQueueRecord = createQueueClaimRuntime({
+  BRIDGE_INSTANCE_ID, CONFIG, closeDb, effectiveQueueMode, openLockDb, queueRecordDurableSummary, runNativeCore: runBridgeNativeCore,
+});
 
 // Test-only: replaces executeOpenCodeJob for queue workers so the worker's persistence paths
 // can be exercised without spawning OpenCode.
@@ -5195,7 +5058,7 @@ async function reconcileQueueStateAtStartup({ busyTimeoutMs = 5000 } = {}) {
         continue;
       }
       forgetQueueWorkerPresent(dbPath);
-      reconcileStaleQueueRecords(db);
+      await recoverStaleQueueRecords(db);
       // Q-018: a queue owner just marked terminal no longer protects a crashed claim.
       await recoverStaleWorktreeClaims(db);
       await rescheduleOpenAutoIntegrations(db);
@@ -5708,6 +5571,7 @@ export const __selfTest = {
     reconcileParentPipelineAfterQueueTerminal,
     runPipelineReadOnlyGate,
     reconcileStaleQueueRecords,
+    recoverStaleQueueRecords,
     recordMatchesProject,
     recoverIntegrationOperationsWhileLocked,
     patchLikelySecretLines,

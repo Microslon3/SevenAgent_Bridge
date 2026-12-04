@@ -3,6 +3,12 @@
 #![forbid(unsafe_code)]
 
 pub mod git_patch;
+pub mod queue_heartbeat;
+mod queue_lease_sql;
+pub mod queue_ownership;
+pub mod queue_recovery;
+mod queue_recovery_pipeline;
+mod queue_transaction;
 pub mod tools_catalog;
 pub mod validation_command;
 mod validation_git_args;

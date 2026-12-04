@@ -395,3 +395,64 @@ Object cleanup.
 
 The broader Rust migration is paused. Existing native operations remain
 tracked by their Windows and Rust/Node compatibility checks.
+
+## 23. SQLite queue claim and watchdog lease in Rust
+
+When a compatible core is configured, `--queue-ownership-v1` claims
+scheduled jobs and renews the lease used by the process watchdog. The queue
+transaction opens an existing project database and uses bundled SQLite for
+queue operations. Lock acquisition, renewal, release and listing use the
+Node.js registry described above. The claim keeps the parent-pipeline, revision, owner,
+lease, and cancellation predicates together with the SQLite update. The watchdog checks both
+the job and instance leases.
+
+The caller supplies a short-lived SQLite authorization. Rust stores the
+acknowledgement in the same commit as the queue update. The caller
+consumes that acknowledgement or revokes the outstanding authorization
+before the compatibility path can write. The scheduled batch is
+described in section 24.
+
+~~~powershell
+node --test tests/queue-ownership-rust.test.js
+node bin/verify-isolated.js --node tests/property-queue-leases.js
+~~~
+
+## 24. SQLite lease heartbeat batches in Rust
+
+The timer sends one `--queue-heartbeat-v1` request per database when a
+compatible core is configured. Rust renews the instance, its queue jobs
+and its pipeline leases in one transaction. Reacquisition of a lapsed
+pre-execution job still requires its owner generation and revision.
+Memory-mode work renews only the process lease.
+
+The host coalesces overlapping ticks, consumes the durable batch receipt,
+and reads current SQLite metadata before updating the in-memory records
+and delivering cancellations. Stale-record recovery still runs after the
+heartbeat transaction.
+
+~~~powershell
+node --test tests/queue-heartbeat-rust.test.js tests/queue-ownership-rust.test.js
+node bin/verify-isolated.js --node tests/review-batch-race.js
+~~~
+
+## 25. SQLite queue recovery in Rust
+
+The queue timer, startup recovery and confirmed queue recovery tool use
+`--queue-recovery-v1` when a compatible core is configured. The host
+prepares candidate summaries using the existing clock, PID and
+redaction rules. Rust checks the observed owner, revision, lease and
+legacy sealing state before writing a terminal outcome. The same
+transaction updates the parent pipeline and its siblings, removes
+ordinary locks for the recovered job's generation and records its
+acknowledgement. Quarantined paths keep their lock associations.
+
+The host consumes that acknowledgement before logging the result or
+scheduling a retry. If the operation is unavailable, the host revokes
+its authorization and recomputes from SQLite in the compatibility
+transaction. Read-only inspection runs without a recovery request.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/queue-recovery-rust.test.js
+node bin/verify-isolated.js --node tests/review-flex-resume.js
+~~~

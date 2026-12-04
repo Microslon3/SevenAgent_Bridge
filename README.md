@@ -199,7 +199,7 @@ Run these from `<bridge-dir>`.
 | `npm run release:activate` | Run the release gate, build, activate, and verify a new release in one step |
 | `npm test` | Node self-test suite |
 | `npm run test:packaging` | Skill integrity, installer selections, diagnostics and marketplace ZIP regression checks |
-| `npm run test:rust` | Build and test the Rust core, then run five Node/Rust fixture suites against the new binary and the Node lock property tests |
+| `npm run test:rust` | Build and test the Rust core, then run Node/Rust fixture suites against the new binary and the Node lock property tests |
 | `npm run test:rust:windows-guard` | Build and test the Windows process guard, then verify Job Object containment and process inspection |
 | `npm run audit:dependencies` | Audit the tracked npm lockfiles and write separate JSON results by scope |
 | `npm run package:agensi` | Build the English marketplace submission in a new `dist/agensi/` directory |
@@ -226,8 +226,9 @@ still reports required and optional skips. The robustness harness uses its own
 empty XDG configuration regardless of the caller's shell.
 
 Run the Rust suites from a checkout with `npm ci --ignore-scripts --no-audit`
-and the Rust 1.88.0 toolchain installed. Use `RUSTUP_TOOLCHAIN=1.88.0` to select
-the CI toolchain. Each suite uses a new Cargo target directory under the system
+and the CI toolchain installed. Use `RUSTUP_TOOLCHAIN=1.89.0` for the Bridge core
+and `RUSTUP_TOOLCHAIN=1.88.0` for the Windows process guard. Each suite uses a new
+Cargo target directory under the system
 temp directory, which must be outside any Git repository. The native tests run
 without an installed OpenCode, provider credentials or inference. CI runs the
 core checks on Linux, Windows and macOS and the process guard checks on Windows.

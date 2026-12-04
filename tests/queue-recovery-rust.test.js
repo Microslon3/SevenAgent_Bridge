@@ -1,0 +1,256 @@
+import "./test-env.js";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { createNativeCoreRunner } from "../lib/native-core.js";
+import { createCommandRuntime } from "../lib/run-command.js";
+import { createQueueLeaseRuntime } from "../lib/queue/leases.js";
+import { isolateBridgeStateDir, makeFlexFixture, removeIsolatedStateDir } from "./flex-fixture.js";
+
+const suffix = process.platform === "win32" ? ".exe" : "";
+const binary = process.env.CODEX_OPENCODE_RUST_CORE
+  || fileURLToPath(new URL("../native/bridge-core/target/release/bridge-core" + suffix, import.meta.url));
+process.env.CODEX_OPENCODE_RUST_CORE = binary;
+process.env.CODEX_OPENCODE_LOG_LEVEL = "off";
+process.env.CODEX_OPENCODE_QUEUE_STALE_AFTER_MS = "120000";
+process.env.CODEX_OPENCODE_QUEUE_HEARTBEAT_MS = "600000";
+process.argv.push("--self-test");
+const state = isolateBridgeStateDir("rust-queue-recovery");
+const { __selfTest } = await import("../server.js");
+const I = __selfTest.internals;
+const { runCommand } = createCommandRuntime({ execFileAsync: promisify(execFile), isGitExecutable: () => false });
+const core = createNativeCoreRunner({ rustCore: binary, runCommand, reuseProcess: true });
+const operation = "--queue-recovery-v1";
+const at = (delta, now = clock) => new Date(now + delta).toISOString();
+const clock = Date.now();
+
+test.after(() => removeIsolatedStateDir(state));
+
+function insertJob(db, id, status, {
+  owner = "foreign", generation = "generation", lease = at(-1000), heartbeat = at(-600_000),
+  requested = "", child = 0, summary = {}, encrypted = null,
+} = {}) {
+  db.prepare(`
+    INSERT INTO opencode_jobs
+      (job_id, cwd, status, agent, mode, created_at, started_at, record_json,
+       owner_instance_id, owner_generation, heartbeat_at, lease_expires_at, cancellation_requested_at,
+       child_process_id, child_process_started_at, request_encrypted, revision)
+    VALUES (?, 'fixture-cwd', ?, 'fixture', 'read', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 9)
+  `).run(id, status, at(-600_000), at(-600_000), JSON.stringify(summary), owner, generation,
+    heartbeat, lease, requested, child, child ? at(-590_000) : "", encrypted);
+}
+
+function installReceiptTrace(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS queue_native_operations (
+      attempt_id TEXT PRIMARY KEY, deadline_ms INTEGER NOT NULL, result_json TEXT
+    ) WITHOUT ROWID;
+    CREATE TABLE native_recovery_commits (receipt TEXT);
+    CREATE TRIGGER trace_recovery AFTER UPDATE OF result_json ON queue_native_operations
+      WHEN json_type(NEW.result_json, '$.reconciled') = 'array'
+    BEGIN INSERT INTO native_recovery_commits VALUES (NEW.result_json); END;
+  `);
+}
+
+async function fixture(t, name) {
+  const f = await makeFlexFixture(__selfTest, name);
+  const db = await I.openLockDb(f.repo);
+  t.after(async () => { I.closeDb(db); await f.cleanup(); });
+  return { ...f, db };
+}
+
+function addPipeline(db, id, jobs) {
+  db.prepare(`INSERT INTO opencode_pipelines (pipeline_id, status, created_at, updated_at, record_json)
+    VALUES (?, 'running', ?, ?, '{}')`).run(id, at(-600_000), at(-600_000));
+  const child = db.prepare("INSERT INTO opencode_pipeline_children VALUES (?, ?, ?, ?)");
+  jobs.forEach((job, index) => child.run(id, index, job, at(-600_000)));
+}
+
+function addLock(db, job, id, expiresAt, generation = "generation") {
+  db.prepare(`INSERT INTO locks (normalized_path, owner_agent, run_id, token, lock_mode, expires_at, created_at)
+    VALUES (?, 'fixture', ?, 'fixture', 'write', ?, ?)`).run(id + ".txt", id, expiresAt, clock - 600_000);
+  db.prepare("INSERT INTO runs (run_id, agent, status, started_at) VALUES (?, 'fixture', 'running', ?)")
+    .run(id, clock - 600_000);
+  db.prepare("INSERT INTO queue_job_locks VALUES (?, ?, ?)").run(id, job, generation);
+}
+
+function seed(db, cancelled) {
+  insertJob(db, "abandoned", "running", { child: process.pid, requested: cancelled ? at(-1000) : "",
+    summary: { lockId: "ordinary", task: "fixture private text" } });
+  insertJob(db, "queued-sibling", "held", { encrypted: "opaque", lease: null });
+  insertJob(db, "running-sibling", "testing", { lease: at(60_000) });
+  addPipeline(db, "parent", ["abandoned", "queued-sibling", "running-sibling"]);
+  addLock(db, "abandoned", "ordinary", clock + 1_000_000);
+  addLock(db, "abandoned", "crash-association", clock + 1_000_000);
+  addLock(db, "abandoned", "quarantine", Number.MAX_SAFE_INTEGER);
+  addLock(db, "abandoned", "another-generation", clock + 1_000_000, "new-owner");
+  insertJob(db, "legacy", "pending", { owner: null, generation: null, lease: null });
+  insertJob(db, "decryptable-unstarted", "pending", { encrypted: "opaque", lease: null });
+  insertJob(db, "foreign-live", "validating", { owner: "live" });
+  db.prepare("INSERT INTO bridge_instances VALUES ('live', 7, ?, ?, ?)").run(at(-50_000), at(-10), at(60_000));
+}
+
+const snapshot = db => ({
+  jobs: db.prepare("SELECT * FROM opencode_jobs ORDER BY job_id").all(),
+  pipelines: db.prepare("SELECT * FROM opencode_pipelines ORDER BY pipeline_id").all(),
+  locks: db.prepare("SELECT * FROM locks ORDER BY run_id").all(),
+  runs: db.prepare("SELECT * FROM runs ORDER BY run_id").all(),
+  associations: db.prepare("SELECT * FROM queue_job_locks ORDER BY lock_id").all(),
+});
+
+test("Rust and Node commit the same interruption or cancellation, pipeline and lock changes", async (t) => {
+  for (const cancelled of [false, true]) {
+    const legacy = await fixture(t, "recovery-node-" + cancelled);
+    const native = await fixture(t, "recovery-rust-" + cancelled);
+    seed(legacy.db, cancelled);
+    seed(native.db, cancelled);
+    installReceiptTrace(native.db);
+    const expected = I.reconcileStaleQueueRecords(legacy.db, clock);
+    assert.deepEqual(new Set(expected), new Set(["abandoned", "legacy"]));
+    assert.deepEqual(await I.recoverStaleQueueRecords(native.db, clock), expected);
+    const receipt = JSON.parse(native.db.prepare("SELECT receipt FROM native_recovery_commits").get().receipt);
+    assert.equal(receipt.status, "committed");
+    assert.deepEqual(receipt.reconciled, expected);
+    assert.equal(receipt.lockReleases.length, 2);
+    const actual = snapshot(native.db);
+    assert.deepEqual(actual, snapshot(legacy.db));
+    assert.equal(actual.pipelines[0].status, cancelled ? "cancelled" : "failed");
+    assert.deepEqual(actual.locks.map(row => row.run_id), ["another-generation", "quarantine"]);
+    const record = JSON.parse(actual.jobs.find(row => row.job_id === "abandoned").record_json);
+    assert.equal(record.orphanChildProcessId, process.pid);
+    assert.equal(record.task, undefined);
+    assert.equal(record.taskSha256.length, 64);
+  }
+});
+
+test("a lost response publishes the durable receipt and retry hook once", async t => {
+  const { db } = await fixture(t, "recovery-lost");
+  insertJob(db, "abandoned", "running", { encrypted: "opaque", summary: { maxAttempts: 2 } });
+  installReceiptTrace(db);
+  const scheduled = [];
+  const runtime = createQueueLeaseRuntime({
+    BRIDGE_INSTANCE_ID: "self", CONFIG: I.CONFIG, QUEUE_JOBS: new Map(),
+    logEvent: () => {}, scheduleQueueRetryPolicy: (...args) => scheduled.push(args),
+    runNativeCore: async (flag, input) => {
+      assert.equal(flag, operation);
+      assert.equal((await core(flag, input))?.status, "committed");
+      return null;
+    },
+  });
+  assert.deepEqual(await runtime.recoverStaleQueueRecords(db, clock), ["abandoned"]);
+  assert.deepEqual(scheduled, [["fixture-cwd", "abandoned"]]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM queue_native_operations").get().n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM native_recovery_commits").get().n, 1);
+  assert.equal(JSON.parse(db.prepare("SELECT record_json FROM opencode_jobs").get().record_json).retryDecisionPendingAt, at(0));
+});
+
+test("recovery leaves a job renewed by another connection while the batch is in flight", async t => {
+  const { db } = await fixture(t, "recovery-renewed");
+  insertJob(db, "racing", "running");
+  insertJob(db, "abandoned", "running");
+  const file = db.prepare("PRAGMA database_list").all().find(row => row.name === "main").file;
+  const runtime = createQueueLeaseRuntime({
+    BRIDGE_INSTANCE_ID: "self", CONFIG: I.CONFIG, QUEUE_JOBS: new Map(), logEvent: () => {},
+    runNativeCore: async (flag, input) => {
+      const concurrent = new DatabaseSync(file);
+      try {
+        concurrent.prepare("UPDATE opencode_jobs SET heartbeat_at = ?, lease_expires_at = ? WHERE job_id='racing'")
+          .run(at(10), at(60_000));
+      } finally { concurrent.close(); }
+      return core(flag, input);
+    },
+  });
+  assert.deepEqual(await runtime.recoverStaleQueueRecords(db, clock), ["abandoned"]);
+  const row = db.prepare("SELECT status, revision, lease_expires_at FROM opencode_jobs WHERE job_id='racing'").get();
+  assert.equal(row.status, "running");
+  assert.equal(row.revision, 9);
+  assert.equal(row.lease_expires_at, at(60_000));
+});
+
+test("a failed pipeline write rolls back the native transaction and leaves no acknowledgement", async t => {
+  const { db } = await fixture(t, "recovery-rollback");
+  insertJob(db, "abandoned", "running");
+  addPipeline(db, "parent", ["abandoned"]);
+  addLock(db, "abandoned", "ordinary", clock + 1_000_000);
+  installReceiptTrace(db);
+  db.exec(`CREATE TRIGGER reject_pipeline BEFORE UPDATE ON opencode_pipelines
+    BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;`);
+  const before = snapshot(db);
+  await assert.rejects(I.recoverStaleQueueRecords(db, clock), /fixture failure/);
+  assert.deepEqual(snapshot(db), before);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM queue_native_operations").get().n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM native_recovery_commits").get().n, 0);
+});
+
+test("confirmed diagnostic recovery dispatches to Rust, while inspection only reads", async t => {
+  const { db, repo, callTool, textOf } = await fixture(t, "recovery-tool");
+  insertJob(db, "abandoned", "running");
+  installReceiptTrace(db);
+  const inspect = textOf(await callTool("inspect_opencode_queue_recovery", { cwd: repo }));
+  assert.match(inspect, /read-only inspection/);
+  assert.equal(db.prepare("SELECT status FROM opencode_jobs").get().status, "running");
+  const recovery = textOf(await callTool("inspect_opencode_queue_recovery", { cwd: repo, reconcileExpired: true }));
+  assert.match(recovery, /Reconciled records: abandoned/);
+  assert.equal(db.prepare("SELECT status FROM opencode_jobs").get().status, "interrupted");
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM native_recovery_commits").get().n, 1);
+});
+
+test("fallback revokes a delayed native request before applying the recovery locally", async t => {
+  const { db } = await fixture(t, "recovery-fallback");
+  insertJob(db, "abandoned", "running");
+  let delayed;
+  const runtime = createQueueLeaseRuntime({
+    BRIDGE_INSTANCE_ID: "self", CONFIG: I.CONFIG, QUEUE_JOBS: new Map(), logEvent: () => {},
+    propagatePipelineTerminalInTransaction: () => {},
+    runNativeCore: async (flag, input) => { delayed = [flag, input]; return null; },
+  });
+  assert.deepEqual(await runtime.recoverStaleQueueRecords(db, clock), ["abandoned"]);
+  assert.equal((await core(...delayed))?.status, "unavailable");
+  assert.equal(db.prepare("SELECT revision FROM opencode_jobs").get().revision, 10);
+});
+
+test("recovery detects legacy sealing even when it does not change the job revision", async t => {
+  const { db } = await fixture(t, "recovery-sealing");
+  insertJob(db, "abandoned", "running", { summary: { original: true } });
+  let seal = true;
+  const runtime = createQueueLeaseRuntime({
+    BRIDGE_INSTANCE_ID: "self", CONFIG: I.CONFIG, QUEUE_JOBS: new Map(), logEvent: () => {},
+    runNativeCore: async (flag, input) => {
+      if (seal) {
+        db.prepare("UPDATE opencode_jobs SET record_json = ?, result_encrypted = 'sealed'").run('{"newSummary":true}');
+        seal = false;
+      }
+      return core(flag, input);
+    },
+  });
+  assert.deepEqual(await runtime.recoverStaleQueueRecords(db, clock), []);
+  assert.equal(db.prepare("SELECT revision FROM opencode_jobs").get().revision, 9);
+  assert.deepEqual(await runtime.recoverStaleQueueRecords(db, clock), ["abandoned"]);
+  const record = JSON.parse(db.prepare("SELECT record_json FROM opencode_jobs").get().record_json);
+  assert.equal(record.newSummary, true);
+  assert.equal(record.original, undefined);
+});
+
+test("startup recovery and the queue timer commit through Rust", async t => {
+  const { db, readJob } = await fixture(t, "recovery-entrypoints");
+  insertJob(db, "startup-orphan", "running");
+  installReceiptTrace(db);
+  await I.reconcileQueueStateAtStartup();
+  assert.equal(db.prepare("SELECT status FROM opencode_jobs WHERE job_id='startup-orphan'").get().status, "interrupted");
+  const live = await I.enqueueQueueJob(readJob({ task: "Timer fixture." }), "", { schedule: false });
+  assert.equal(live.ok, true, live.error);
+  try {
+    insertJob(db, "timer-orphan", "running");
+    await I.heartbeatKnownQueueState();
+    assert.equal(db.prepare("SELECT status FROM opencode_jobs WHERE job_id='timer-orphan'").get().status, "interrupted");
+  } finally {
+    const record = I.QUEUE_JOBS.get(live.record.jobId);
+    if (record) I.clearQueueLeaseFence(record);
+    I.QUEUE_JOBS.delete(live.record.jobId);
+  }
+  const receipts = db.prepare("SELECT receipt FROM native_recovery_commits ORDER BY rowid").all();
+  assert.deepEqual(receipts.map(row => JSON.parse(row.receipt).reconciled), [["startup-orphan"], ["timer-orphan"]]);
+});
