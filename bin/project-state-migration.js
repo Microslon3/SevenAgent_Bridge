@@ -120,8 +120,7 @@ export async function migrateProjectState(plan, switchRegistration) {
     }
     phase = "destination reservation";
     // Reserve without overwriting even an empty directory created by another setup.
-    await mkdir(plan.destination, { mode: 0o700 });
-    await checkPrivateProjectDirectory(plan.destination);
+    await checkPrivateProjectDirectory(plan.destination, true, { exclusive: true });
     phase = "copy";
     for (const file of plan.files) {
       const { item } = file;
