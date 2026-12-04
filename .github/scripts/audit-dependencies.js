@@ -8,7 +8,12 @@ export const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const npmScopes = [
   { lockfile: "package-lock.json", scope: "root production", dependencies: "--omit=dev" },
   { lockfile: "package-lock.json", scope: "root including development", dependencies: "--include=dev" },
-  { lockfile: "opencode/package-lock.json", scope: "optional OpenCode", dependencies: "--omit=dev" },
+  {
+    lockfile: "opencode/cortexkit-server/package-lock.json",
+    scope: "optional OpenCode V1 Gemini",
+    dependencies: "--omit=dev",
+    legacyPeerDeps: true,
+  },
 ];
 const severities = ["info", "low", "moderate", "high", "critical"];
 
@@ -20,10 +25,10 @@ export function auditNpmDependencies({ root, npmCli }) {
     throw new Error(`npm audit scopes do not match tracked lockfiles. Tracked: ${tracked.join(", ")}; covered: ${covered.join(", ")}`);
   }
 
-  const results = npmScopes.map(({ lockfile, scope, dependencies }) => {
+  const results = npmScopes.map(({ lockfile, scope, dependencies, legacyPeerDeps }) => {
     const identity = { lockfile, scope };
     const result = spawnSync(process.execPath, [npmCli, "audit", dependencies, "--include=optional",
-      "--package-lock-only", "--ignore-scripts", "--json", "--audit-level=moderate",
+      "--package-lock-only", "--ignore-scripts", "--json", "--audit-level=moderate", ...(legacyPeerDeps ? ["--legacy-peer-deps"] : []),
       "--fetch-retries=1", "--fetch-timeout=20000"], {
       cwd: path.join(root, path.dirname(lockfile)), encoding: "utf8", timeout: 75_000,
       maxBuffer: 8 * 1024 * 1024, windowsHide: true,

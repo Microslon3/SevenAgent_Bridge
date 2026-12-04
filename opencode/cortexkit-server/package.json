@@ -1,0 +1,17 @@
+{
+  "name": "sevenagent-v1-gemini-plugin",
+  "private": true,
+  "dependencies": {
+    "@cortexkit/opencode-antigravity-auth": "2.2.1",
+    "@opencode-ai/plugin": "1.17.13"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.1",
+    "zod": "4.6.7",
+    "effect": {
+      ".": "4.0.0-beta.103",
+      "ini": "6.0.0",
+      "toml": "5.0.1"
+    }
+  }
+}

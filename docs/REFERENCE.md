@@ -470,14 +470,21 @@ The managed non-sanitized agents default to `opencode/muse-spark-1.3-contributor
 
 This is a deliberate reduction from full immutable-release assurance: OAuth refresh requires a writable runtime, and the managed agent and skill files in that runtime are attested against their effective OpenCode metadata but are not pinned by the release manifest. The bridge passes `--model opencode/muse-spark-1.3-contributor-free --variant high` explicitly and disables silent fallback. OpenCode (observed on `1.17.13`) does not emit authoritative runtime model identity in every JSON stream, so successful live smoke tests prove the configured command and provider response, not cryptographic runtime-model attestation.
 
-The reviewed plugin manifest requires OpenCode to report exactly `1.18.32`; upgrades require regenerating and re-pinning it. The MCP bridge does not use the optional plugin TUI, so this machine installs only the server plugin and its exact OpenCode host dependency. If the OpenCode plugin cache is cleared, rebuild that pinned server-only install from the repository root:
+The reviewed plugin manifest requires OpenCode to report exactly `1.18.32`. The optional Gemini V1 server plugin uses the audited lock under `opencode/cortexkit-server`. Rebuild its cache from the repository root using the pinned packages.
 
 ```powershell
 $pluginCache = Join-Path $env:USERPROFILE '.cache\opencode\packages\@cortexkit\opencode-antigravity-auth@2.2.1'
 New-Item -ItemType Directory -Path $pluginCache -Force | Out-Null
-Copy-Item -LiteralPath '.\opencode\cortexkit-server-package.json' -Destination (Join-Path $pluginCache 'package.json') -Force
-npm install --prefix $pluginCache --ignore-scripts --legacy-peer-deps
-npm audit --prefix $pluginCache --omit=dev
+Copy-Item -LiteralPath '.\opencode\cortexkit-server\package.json', '.\opencode\cortexkit-server\package-lock.json' -Destination $pluginCache -Force
+Push-Location $pluginCache
+try {
+  npm ci --ignore-scripts --legacy-peer-deps --omit=optional --no-bin-links
+  if ($LASTEXITCODE -ne 0) { throw 'The pinned plugin installation failed.' }
+  npm audit --omit=dev --include=optional --ignore-scripts --package-lock-only --legacy-peer-deps
+  if ($LASTEXITCODE -ne 0) { throw 'The pinned plugin audit failed.' }
+} finally {
+  Pop-Location
+}
 ```
 
 Manifest format (`opencode/plugin-integrity-manifest.json`, version 1, log.md B-037). Each `plugins[]` entry holds the exact `specifier` and the `fileCount`, `entryCount`, `packageLockSha256` and `treeSha256` of its OpenCode package-cache tree (`node bin/plugin-tree-digest.js <absolute-cache-root>` prints them). The bridge derives that tree's location from the specifier and the cache home (`XDG_CACHE_HOME`, default `~/.cache`) as `<cache>/opencode/packages/<specifier>`, so the committed manifest carries no `root` or `packageRoot`; an older manifest that carries them must name exactly that location, as absolute paths. A cache rebuilt on another machine must reproduce the same digest; compare it with `plugin-tree-digest.js` before enabling this profile there. `configs[]` and `settings[]` entries hold a `path` and its `sha256` (plus `scope` and `plugins`, or `requiredValues`). A relative `path` (the committed form: `opencode/opencode.jsonc`, `opencode/antigravity.json`) uses forward slashes, starts with `opencode/`, and has no `.`, `..` or empty segment, backslash or colon; it is resolved against the parent of the folder holding the manifest, which is the repository or release root, so a clone at any path verifies its own files. An absolute `path` is used as written; the release builder writes the release's own absolute paths into its published copy. `.gitattributes` keeps the pinned files' bytes on checkout whatever `core.autocrlf` is. Changing a pinned file means updating its `sha256`, which changes the manifest's own SHA-256, which the clients pin (`npm run release:activate -- --sync-clients`).

@@ -387,7 +387,7 @@ function parseArguments(argv) {
 // node_modules). lib/ is one since the server.js split; a fixture without it failed the
 // digest with ENOENT before any assertion ran.
 async function writeSourceFixture(root) {
-  for (const directory of ["bin", "lib", "tests", "opencode/agents", "opencode/skills", "skills", "vendor/delegate-skills", "docs"]) await mkdir(path.join(root, directory), { recursive: true });
+  for (const directory of ["bin", "lib", "tests", "opencode/agents", "opencode/skills", "opencode/cortexkit-server", "skills", "vendor/delegate-skills", "docs"]) await mkdir(path.join(root, directory), { recursive: true });
   for (const [file, text] of Object.entries({
     "server.js": "// server\n",
     "package.json": "{}\n",
@@ -405,6 +405,8 @@ async function writeSourceFixture(root) {
     "tests/case.js": "// case\n",
     "opencode/agents/builder.md": "builder\n",
     "opencode/.gitignore": "log/\n",
+    "opencode/cortexkit-server/package.json": "{}\n",
+    "opencode/cortexkit-server/package-lock.json": "{}\n",
     "opencode/plugin-integrity-manifest.json": "{}\n",
   })) await writeFile(path.join(root, ...file.split("/")), text, "utf8");
 }

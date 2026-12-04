@@ -67,7 +67,8 @@ test("canonical command inventory preserves every original argv and the grouped 
   assert.equal(packageJson.scripts["test:mutation:locks"], "stryker run stryker.locks.config.json");
   assert.equal(packageJson.scripts["test:mutation:leases"], "stryker run stryker.leases.config.json");
   assert.deepEqual(packageJson.devDependencies, { "@stryker-mutator/core": "9.6.1", "fast-check": "4.10.2" });
-  assert.deepEqual(packageJson.overrides, { "typed-rest-client": { qs: "6.17.1" }, "cross-spawn": "7.1.1" });
+  assert.deepEqual(packageJson.overrides, { "typed-rest-client": { qs: "6.17.1" }, "cross-spawn": "7.1.1",
+    "@stryker-mutator/core": { minimatch: "11.0.10" } });
   assert.equal(propertyCommand[0].index, allCommands.length - 3);
   assert.equal(propertyCommand[0].lane, "parallel");
   const commands = allCommands.filter(command => !command.argv.includes("tests/property-provider-wait.js")
@@ -701,13 +702,15 @@ async function skipReceiptFixture(spec) {
     ${spec.ledger === "corrupt" ? "fs.appendFileSync(path.join(tmpdir(),`codex-opencode-test-skips-${process.ppid}.jsonl`),'{broken\\n');" : ""}`);
   await writeFile(path.join(root, "package.json"), JSON.stringify({ type: "module", scripts: {
     "test:commands": "node tests/skip-gate.js --self-test && node tests/skip-gate.js --reset && node tests/fixture.js && node tests/skip-gate.js --summary" } }));
+  await mkdir(path.join(root, "opencode", "cortexkit-server"), { recursive: true });
   for (const [file, bytes] of Object.entries({ "server.js": "// scratch server\n", "package-lock.json": "{}\n", "lib/fixture.js": "// scratch lib\n",
     "skill-package-manifest.json": "{}\n", "LICENSE": "fixture license\n", "docs/ONBOARDING.md": "fixture onboarding\n",
     "docs/CURSOR.md": "# Fixture Cursor guide\n",
     "docs/CROSS-PLATFORM.md": "# Fixture platform guide\n", "docs/PLATFORM-VERIFICATION.md": "# Fixture evidence\n",
     "docs/pi-worker.md": "# Fixture Pi guide\n",
     "docs/DELEGATE-AUDIT.md": "fixture audit\n", "docs/SKILL-SCENARIOS.md": "fixture scenarios\n",
-    "opencode/agents/fixture.md": "scratch agent\n", "opencode/.gitignore": "log/\n", "opencode/plugin-integrity-manifest.json": "{}\n" }))
+    "opencode/agents/fixture.md": "scratch agent\n", "opencode/.gitignore": "log/\n", "opencode/plugin-integrity-manifest.json": "{}\n",
+    "opencode/cortexkit-server/package.json": "{}\n", "opencode/cortexkit-server/package-lock.json": "{}\n" }))
     await writeFile(path.join(root, file), bytes);
   const env = await prepareTestEnvironment(path.join(scratch, `skip-receipt-parent-${spec.name}`), process.env, { copyProfiles: false });
   if (spec.override === undefined) delete env.CODEX_TEST_ALLOW_REQUIRED_SKIPS;

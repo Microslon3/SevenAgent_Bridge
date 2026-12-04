@@ -2,3 +2,5 @@ node_modules
 package.json
 package-lock.json
 bun.lock
+!/cortexkit-server/package.json
+!/cortexkit-server/package-lock.json

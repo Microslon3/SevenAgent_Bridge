@@ -4,10 +4,10 @@
   "plugins": [
     {
       "specifier": "@cortexkit/opencode-antigravity-auth@2.2.1",
-      "fileCount": 1403,
-      "entryCount": 1473,
-      "packageLockSha256": "c36bb578a1ffa8a326cebb91b9cdc374719d88690cbc8ae77735028afd8f3f25",
-      "treeSha256": "088438f043b94dc1d81d59c1271c6c36c703c7be9f2b898468a4fdfb288d5a54"
+      "fileCount": 4454,
+      "entryCount": 4755,
+      "packageLockSha256": "455a685abe5dbe7c8c175d175b4bee1ca2270ec3586047ee59e24d9898b51fc4",
+      "treeSha256": "dd8bf9bd276192566b943aae9fe7cbd433b911d3d8cb30f38d9b7ff0963cc8b7"
     }
   ],
   "configs": [

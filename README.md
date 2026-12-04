@@ -234,10 +234,11 @@ without an installed OpenCode, provider credentials or inference. CI runs the
 core checks on Linux, Windows and macOS and the process guard checks on Windows.
 Live client and provider acceptance use the separately selected smoke route.
 
-The optional `opencode/package-lock.json` belongs to the OpenCode plugin package
-tree kept for portable checkout verification. Pure project setup uses the Bridge's
-root package dependencies. The npm audit reports root production, root including
-development, and optional OpenCode separately in `.test-logs/dependency-audit/npm.json`.
+The optional `opencode/cortexkit-server/package-lock.json` pins the OpenCode V1
+Gemini server plugin used by the manual cache setup. Pure project setup uses the
+Bridge's root package dependencies. The npm audit reports root production, root
+including development, and the optional Gemini tree separately in
+`.test-logs/dependency-audit/npm.json`.
 Moderate or higher findings and failed audit requests both fail the job. CI also
 publishes separate RustSec reports for the tracked Cargo lockfiles.
 

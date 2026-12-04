@@ -114,7 +114,7 @@ try {
     assert.equal(tracked.stdout.trim(), "opencode/.gitignore", "opencode/.gitignore must be tracked: the release copies it");
     const ignoreLines = (await readFile(path.join(cloneRoot, "opencode", ".gitignore"), "utf8")).split(/\r?\n/).map((line) => line.trim());
     assert.equal(ignoreLines.includes(".gitignore"), false, "opencode/.gitignore must not ignore itself");
-    for (const kept of ["opencode/package.json", "opencode/package-lock.json"]) {
+    for (const kept of ["opencode/cortexkit-server/package.json", "opencode/cortexkit-server/package-lock.json"]) {
       assert.equal(git(["ls-files", "--", kept]).stdout.trim(), kept, `${kept} stays tracked`);
     }
 
@@ -123,6 +123,8 @@ try {
     assert.deepEqual(absolutePathsIn(manifest), [], "the committed plugin manifest carries no absolute (user-specific) path");
     assert.equal(manifest.configs[0].path, "opencode/opencode.jsonc");
     assert.equal(manifest.settings[0].path, "opencode/antigravity.json");
+    assert.equal(await sha256File(path.join(cloneRoot, "opencode", "cortexkit-server", "package-lock.json")),
+      manifest.plugins[0].packageLockSha256, "the checked-out plugin lock matches the reviewed cache lock");
     for (const plugin of manifest.plugins) {
       assert.equal(Object.hasOwn(plugin, "root") || Object.hasOwn(plugin, "packageRoot"), false, "the plugin cache path is derived by the bridge");
     }
@@ -139,7 +141,8 @@ try {
     const result = await buildRelease({ sourceRoot: cloneRoot, destination });
     assert.equal(result.releaseDirectory, destination);
     const releaseManifest = JSON.parse(await readFile(path.join(destination, "release-manifest.json"), "utf8"));
-    for (const required of ["server.js", "opencode/.gitignore", "opencode/opencode.jsonc", "opencode/antigravity.json", "opencode/plugin-integrity-manifest.json", "node_modules/fixture/index.js"]) {
+    for (const required of ["server.js", "opencode/.gitignore", "opencode/opencode.jsonc", "opencode/antigravity.json", "opencode/plugin-integrity-manifest.json",
+      "opencode/cortexkit-server/package.json", "opencode/cortexkit-server/package-lock.json", "node_modules/fixture/index.js"]) {
       assert.match(String(releaseManifest.files[required] || ""), /^[a-f0-9]{64}$/, `the release holds ${required}`);
     }
     assert.ok(LEGACY_PUBLISH_ENTRIES.includes("opencode/.gitignore"));
