@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -215,10 +215,33 @@ test("run-owned TEMP and native profiles stay outside Git while log reports rema
       assert.ok(!path.resolve(directory).startsWith(ROOT + path.sep));
     }
   } finally {
-    const canonical = path.resolve(root), parent = path.resolve(tmpdir());
+    const canonical = await realpath(root), parent = await realpath(tmpdir());
     assert.ok(canonical.startsWith(parent + path.sep));
     await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 125 });
   }
+});
+
+test("a linked system temp alias produces a canonical fixture and child environment", async () => {
+  const directory = await realpath(await mkdtemp(path.join(scratch, "real-temp-")));
+  const alias = path.join(scratch, "temp-alias");
+  symlinkSync(directory, alias, process.platform === "win32" ? "junction" : "dir");
+  const runner = pathToFileURL(path.join(ROOT, "bin", "test-runner.js")).href;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { rm } from "node:fs/promises";
+    import path from "node:path";
+    import { createTestFixtureRoot, prepareTestEnvironment } from ${JSON.stringify(runner)};
+    const fixture = await createTestFixtureRoot();
+    try {
+      const env = await prepareTestEnvironment(path.join(fixture, "environment"), {}, { copyProfiles: false });
+      console.log(JSON.stringify({ fixture, state: env.CODEX_OPENCODE_STATE_DIR }));
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  `], { env: { ...process.env, TEMP: alias, TMP: alias, TMPDIR: alias }, encoding: "utf8", windowsHide: true, timeout: 15_000 });
+  assert.equal(child.status, 0, child.stderr || child.error?.message);
+  const { fixture, state } = JSON.parse(child.stdout);
+  assert.equal(path.dirname(fixture), directory);
+  assert.equal(state, path.join(fixture, "environment", "bridge-state"));
 });
 
 test("failure does not stop later commands; grouped argv, literal arguments, logs and duration reports survive", async () => {

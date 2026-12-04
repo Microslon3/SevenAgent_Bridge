@@ -232,6 +232,9 @@ Cargo target directory under the system
 temp directory, which must be outside any Git repository. The native tests run
 without an installed OpenCode, provider credentials or inference. CI runs the
 core checks on Linux, Windows and macOS and the process guard checks on Windows.
+The runner resolves system temporary-directory aliases before assigning private
+state paths to the tests. This lets macOS use its standard temporary directory
+with the same linked-path checks used by Bridge at runtime.
 Live client and provider acceptance use the separately selected smoke route.
 
 The optional `opencode/cortexkit-server/package-lock.json` pins the OpenCode V1

@@ -362,10 +362,10 @@ export async function createTestFixtureRoot() {
   const canonical = await realpath(directory), parent = await realpath(tmpdir());
   if (!canonical.startsWith(parent + path.sep) || (await lstat(directory)).isSymbolicLink())
     throw new Error("The test fixture root must be a real directory under the system temp directory.");
-  const git = await boundedUtility(getTrustedGitExecutable(), ["-C", directory, "rev-parse", "--is-inside-work-tree"]);
+  const git = await boundedUtility(getTrustedGitExecutable(), ["-C", canonical, "rev-parse", "--is-inside-work-tree"]);
   if (git.ok || git.code !== 128 || !/not a git repository/i.test(git.output))
     throw new Error("Test TEMP must be outside every Git repository: " + directory);
-  return directory;
+  return canonical;
 }
 
 export async function scrubTestCredentials(logRoot) {
