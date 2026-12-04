@@ -622,6 +622,12 @@ original folders and the MIT license. There is no separate `gemini-delegate` in 
 revision; using a Gemini model through OpenCode remains an OpenCode configuration choice.
 Local integrity/render/install tests do not establish live-provider or all-platform behavior.
 
+On Windows, `--standalone-delegates all` installs `bridge-standalone-opencode` for
+independent OpenCode work. To install only that adapter, use `--standalone-delegates opencode-safe`.
+Its relay launches the native CLI directly, including installations with an npm shim.
+The adapter works with a separately installed OpenCode V1 or V2. See
+[standalone OpenCode](../skills/bridge-standalone-opencode/SKILL.md).
+
 ## Ownership, recovery and status
 
 Unrelated MCP entries/configuration survive. An existing differing public skill or managed

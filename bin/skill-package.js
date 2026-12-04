@@ -16,16 +16,18 @@ export const STANDALONE_DELEGATE_SKILLS = Object.freeze(Object.fromEntries([
 export const STANDALONE_SUPPORT_SKILLS = Object.freeze(["delegate-setup", "codex-background"]);
 export const STANDALONE_SKILLS = Object.freeze({ ...STANDALONE_DELEGATE_SKILLS,
   ...Object.fromEntries(STANDALONE_SUPPORT_SKILLS.map(name => [name, name])) });
+const STANDALONE_ADAPTERS = Object.freeze({ "opencode-safe": "bridge-standalone-opencode" });
+const STANDALONE_SELECTIONS = Object.freeze({ ...STANDALONE_SKILLS, ...STANDALONE_ADAPTERS });
 export const SKILL_PACKAGE_VERSION = "1.2.0";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const hashContent = content => createHash("sha256").update(content).digest("hex");
 
-export function selectStandaloneDelegates(value = "none") {
-  if (value === "all") return Object.keys(STANDALONE_SKILLS);
+export function selectStandaloneDelegates(value = "none", { platform } = {}) {
+  if (value === "all") return Object.keys(STANDALONE_SKILLS).map(name => platform === "win32" && name === "opencode" ? "opencode-safe" : name);
   if (value === "none") return [];
   const selected = [...new Set(String(value).split(","))];
-  if (selected.some(name => !Object.hasOwn(STANDALONE_SKILLS, name))) {
-    throw new Error(`--standalone-delegates supports all, none or comma-separated keys: ${Object.keys(STANDALONE_SKILLS).join(",")}.`);
+  if (selected.some(name => !Object.hasOwn(STANDALONE_SELECTIONS, name))) {
+    throw new Error(`--standalone-delegates supports all, none or comma-separated keys: ${Object.keys(STANDALONE_SELECTIONS).join(",")}.`);
   }
   return selected;
 }
@@ -61,7 +63,7 @@ export async function verifySkillPackage(root = ROOT) {
 
 export async function renderSkills({ root = ROOT, delegates = ["opencode"], standaloneDelegates = [], verify = true } = {}) {
   if (!Array.isArray(delegates) || delegates.some(name => !Object.hasOwn(DELEGATE_SKILLS, name))) throw new Error("Supported delegates: opencode, codex, pi only.");
-  if (!Array.isArray(standaloneDelegates) || standaloneDelegates.some(name => !Object.hasOwn(STANDALONE_SKILLS, name))) throw new Error("Unsupported standalone delegate selection.");
+  if (!Array.isArray(standaloneDelegates) || standaloneDelegates.some(name => !Object.hasOwn(STANDALONE_SELECTIONS, name))) throw new Error("Unsupported standalone delegate selection.");
   const sources = verify ? await verifySkillPackage(root) : await skillPackageSources(root);
   const rendered = new Map();
   for (const name of [...ORCHESTRATOR_SKILLS, ...new Set(delegates.map(name => DELEGATE_SKILLS[name]))]) {
@@ -86,16 +88,19 @@ export async function renderSkills({ root = ROOT, delegates = ["opencode"], stan
     }
   }
   for (const key of new Set(standaloneDelegates)) {
-    const name = STANDALONE_SKILLS[key];
-    const prefix = `vendor/delegate-skills/upstream/skills/${name}/`;
+    const name = STANDALONE_SELECTIONS[key];
+    const original = Object.hasOwn(STANDALONE_SKILLS, key);
+    const prefix = `${original ? "vendor/delegate-skills/upstream/skills" : "skills"}/${name}/`;
     let count = 0;
     for (const [file, content] of sources) if (file.startsWith(prefix)) {
       rendered.set(`${name}/${file.slice(prefix.length)}`, content);
       count++;
     }
-    if (!count || !sources.get(`${prefix}SKILL.md`)?.startsWith(`---\nname: ${name}\n`)) throw new Error(`Missing original standalone skill: ${name}`);
-    rendered.set(`${name}/LICENSE`, sources.get("vendor/delegate-skills/LICENSE"));
-    rendered.set(`${name}/NOTICE.md`, sources.get("vendor/delegate-skills/UPSTREAM-NOTICE.md"));
+    if (!count || !sources.get(`${prefix}SKILL.md`)?.startsWith(`---\nname: ${name}\n`)) throw new Error(`Missing standalone skill: ${name}`);
+    if (original) {
+      rendered.set(`${name}/LICENSE`, sources.get("vendor/delegate-skills/LICENSE"));
+      rendered.set(`${name}/NOTICE.md`, sources.get("vendor/delegate-skills/UPSTREAM-NOTICE.md"));
+    }
   }
   return rendered;
 }
@@ -108,10 +113,11 @@ if (isMainModule(import.meta.url)) {
         files: Object.fromEntries([...sources].map(([file, content]) => [file, hashContent(content)])) }, null, 2) + "\n");
       console.log("Generated skill-package-manifest.json; review this versioned integrity change.");
     } else if (process.argv.slice(2).join(" ") === "--check") {
-      const files = await renderSkills({ delegates: Object.keys(DELEGATE_SKILLS), standaloneDelegates: selectStandaloneDelegates("all") });
+      const files = await renderSkills({ delegates: Object.keys(DELEGATE_SKILLS),
+        standaloneDelegates: [...selectStandaloneDelegates("all"), ...Object.keys(STANDALONE_ADAPTERS)] });
       console.log(`Skill package: ${[...files.keys()].filter(file => file.endsWith("/SKILL.md")).length} skills, ${files.size} rendered files; integrity and managed links passed.`);
     } else if (process.argv.slice(2).join(" ") === "--list") {
-      console.log(`Managed bridge guides (--delegates): ${Object.keys(DELEGATE_SKILLS).join(", ")}\nIndependent original skills (--standalone-delegates):\n${Object.entries(STANDALONE_SKILLS).map(([key, name]) => `  ${key}: ${name}`).join("\n")}\nUse all to select the 18 independent delegates and both support utilities. Installation does not configure or launch their CLIs/services.`);
+      console.log(`Managed bridge guides (--delegates): ${Object.keys(DELEGATE_SKILLS).join(", ")}\nIndependent skills (--standalone-delegates):\n${Object.entries(STANDALONE_SELECTIONS).map(([key, name]) => `  ${key}: ${name}`).join("\n")}\nOn Windows, setup's all selection uses opencode-safe. Installation does not configure or launch CLIs or services.`);
     } else throw new Error("Usage: node bin/skill-package.js --check | --write-manifest | --list");
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

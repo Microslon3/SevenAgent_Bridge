@@ -58,9 +58,10 @@ test("non-TTY interactive runs refuse before probing; help and --yes never open 
 });
 
 test("Windows setup refuses the original OpenCode relay before probes or writes", { skip: process.platform !== "win32" }, async () => {
-  for (const original of ["opencode", "all"]) {
-    const options = parseArguments(["--dry-run", "--client", "codex", "--standalone-delegates", original]);
-    await assert.rejects(runSetup(options), /original opencode-delegate is unavailable.*on Windows/);
-  }
+  const options = parseArguments(["--dry-run", "--client", "codex", "--standalone-delegates", "opencode"]);
+  await assert.rejects(runSetup(options), /original opencode-delegate is unavailable.*on Windows/);
+  const all = parseArguments(["--standalone-delegates", "all"]).standaloneDelegates;
+  assert.ok(all.includes("opencode-safe"));
+  assert.ok(!all.includes("opencode"));
   assert.deepEqual(parseArguments(["--delegates", "opencode"]).delegates, ["opencode"]);
 });
