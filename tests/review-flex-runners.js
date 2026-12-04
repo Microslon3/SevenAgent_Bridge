@@ -1059,7 +1059,7 @@ test("Q-012: per-runner slot keys and CODEX_OPENCODE_PROVIDER_LIMITS", async () 
 test("Q-012: status lines and the operations log name the runner", async () => {
   const lines = externalRunnerStatusLines();
   assert.match(lines[0], /^External runners: codex, agy \(unattested/);
-  assert.ok(lines.some((line) => line.startsWith(`- agy: executable ${fakeAgy.executable}, SHA-256 pinned (1)`)));
+  assert.ok(lines.some((line) => line.startsWith(`- agy: executable ${fakeAgy.executable}, SHA-256 pinned (2)`)));
   assert.ok(lines.includes("Per-provider slot limits (CODEX_OPENCODE_PROVIDER_LIMITS): codex=3, agy=2"));
   assert.ok(lines.includes("Quota groups (CODEX_OPENCODE_QUOTA_GROUPS): chatgpt=codex+openai"));
   const pending = new Map([[7, { method: "tools/call", tool: "run_opencode_agent", startedAt: Date.now() }]]);
