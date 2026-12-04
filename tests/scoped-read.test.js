@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, lstat, writeFile, readFile, readdir, link, symlink, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, lstat, writeFile, readFile, readdir, link, symlink, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -56,6 +56,23 @@ test("scope projection rejects junction ancestors and hard-linked files", async 
   await assert.rejects(projectReadScope(source, dest, ["alias/hidden.txt"], options), /Linked scope input/);
   await link(path.join(outside, "hidden.txt"), path.join(source, "hard.txt"));
   await assert.rejects(projectReadScope(source, dest, ["hard.txt"], options), /ordinary files/);
+  assert.deepEqual(await readdir(dest), []);
+});
+
+test("scope projection refuses a file replaced after opening the approved path", async t => {
+  const { source, dest, options } = await fixture(t);
+  let pathChecks = 0;
+  await assert.rejects(projectReadScope(source, dest, ["src/allowed.txt"], {
+    ...options,
+    assertNoLinkedPath: async file => {
+      await options.assertNoLinkedPath(file);
+      if (++pathChecks === 2) {
+        await rename(file, path.join(source, "src", "old.txt"));
+        await writeFile(file, "unlisted replacement bytes\n");
+      }
+    },
+  }), /file changed while opening/);
+  assert.equal(pathChecks, 2);
   assert.deepEqual(await readdir(dest), []);
 });
 
