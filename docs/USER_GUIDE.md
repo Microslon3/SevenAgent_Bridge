@@ -197,6 +197,46 @@ for ordinary readers. Supply a nonempty list for file-level isolation. External
 runners, contractor mode and OpenCode V2 cannot execute a file-scoped read. Write
 jobs continue to apply their write scope and worktree rules.
 
+### Strict provider routes
+
+Set `CODEX_OPENCODE_PROVIDER_ROUTES` in the Bridge server environment to require
+an operator-approved provider, model, adapter and HTTPS origin. The value is a
+JSON array. For example:
+
+```json
+[
+  {
+    "provider": "service",
+    "model": "review-model",
+    "adapter": "@ai-sdk/openai-compatible",
+    "origin": "https://api.service.example",
+    "apiKeyEnv": "SERVICE_API_KEY"
+  }
+]
+```
+
+The effective OpenCode V1 provider must declare this adapter, the named model
+and an explicit HTTPS `options.baseURL` at the approved origin. Its path becomes
+the Chat Completions API prefix. Embedded URL credentials, query strings and
+fragments are refused. Set `apiKeyEnv` only when the upstream endpoint needs a
+bearer credential. The variable is read by Bridge after route approval. The
+worker receives a temporary credential for the local Bridge gateway. Select
+`scopeContract.modelRequirement` explicitly when more than one route is approved.
+
+The gateway verifies the model in the request body and uses TLS certificate and
+hostname verification. It stops on every HTTP redirect, including same-origin
+redirects. Bridge logs the approved origin and the transport outcome without
+recording credentials, request bodies, URL paths or redirect destinations.
+
+This mode currently serves OpenCode 1.18.32 read jobs with concrete `scope.read`
+files, including queued jobs. Other execution routes refuse payload dispatch
+while the policy is set. Each queued attempt is subject to the same checks.
+The queue binds new jobs to the policy at submission and requires the same policy
+on the executing worker.
+`CODEX_OPENCODE_MODEL_ALLOWLIST` continues to authorize model overrides and is
+separate from the destination policy. Existing configurations opt in by setting
+`CODEX_OPENCODE_PROVIDER_ROUTES`.
+
 The sanitized reader is a separate isolation route. V2 sanitized jobs currently
 return `sanitized_v2_unsupported` before account lookup or worker startup because
 native credential isolation and model evidence are not verified there. Regular

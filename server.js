@@ -28,6 +28,7 @@ import { isGitExecutable } from "./lib/git-executable.js";
 import { checkPrivateProjectDirectory } from "./lib/state/project-paths.js";
 import { runTrustedGit } from "./lib/git-control.js";
 import { SCOPED_OPENCODE_VERSION, projectReadScope, scopedReadPolicy, verifyScopedReader } from "./lib/scoped-read.js";
+import { ROUTE_PROVIDER_ID, attestProviderRoute, bindProviderRoutePolicy, startProviderRouteGateway } from "./lib/provider-route.js";
 import { binaryTextFilesInPatch, patchFileEntries, diffStatFromPatch, createNativeGitPatchInspector } from "./lib/git-patch.js";
 import { createNativeCoreRunner } from "./lib/native-core.js";
 import { createBridgeConfig } from "./lib/config.js";
@@ -2155,7 +2156,7 @@ async function safeOpenCodeCommand(args, cwd, timeoutMs = 1000 * 30, { forcePure
     : { stdout: "", stderr: `Isolated OpenCode runtime cleanup failed: ${cleanup.error}`, exitCode: "isolated_runtime_cleanup_failed", isolatedRuntimeRoot: ownedRuntime?.root || "" };
 }
 
-async function createScopedReadRuntime({ cwd, agent, metadata, readScope, signal }) {
+async function createScopedReadRuntime({ cwd, agent, metadata, readScope, routes, modelRequirement, signal }) {
   if (CONFIG.openCodeCliMajor === "2") throw new Error("Scoped reading requires OpenCode V1 " + SCOPED_OPENCODE_VERSION + ".");
   const timeout = CONFIG.attestationCommandTimeoutMs;
   const version = await safeOpenCodeCommand(["--version"], cwd, timeout, { forcePure: true, runtimeContext: { env: buildOpenCodeEnv() } });
@@ -2175,6 +2176,7 @@ async function createScopedReadRuntime({ cwd, agent, metadata, readScope, signal
   }
   const provider = config?.provider && Object.hasOwn(config.provider, metadata.provider)
     ? config.provider[metadata.provider] : undefined;
+  const route = routes ? attestProviderRoute(routes, metadata, modelRequirement, config) : null;
   signal?.throwIfAborted();
   const runtime = await createIsolatedOpenCodeRuntime();
   try {
@@ -2191,24 +2193,47 @@ async function createScopedReadRuntime({ cwd, agent, metadata, readScope, signal
     // under an unrelated Git checkout. No source Git data enters the workspace.
     const git = await runTrustedGit(["init", "--quiet", "--template="], workspace);
     if (git.exitCode !== 0) throw new Error("Could not establish the scoped workspace boundary.");
-    const env = { ...normal, ...runtime.env, XDG_DATA_HOME: normal.XDG_DATA_HOME };
+    const env = route ? { ...runtime.env } : { ...normal, ...runtime.env, XDG_DATA_HOME: normal.XDG_DATA_HOME };
     for (const key of Object.keys(env)) {
       if (/^(?:OPENCODE_CONFIG|OPENCODE_PERMISSION|OPENCODE_EXPERIMENTAL|OPENCODE_TEST_)/i.test(key)) delete env[key];
+    }
+    const workerMetadata = route ? { ...metadata, provider: ROUTE_PROVIDER_ID } : metadata;
+    const workerModel = workerMetadata.provider + "/" + workerMetadata.model;
+    let workerProvider = provider;
+    if (route) {
+      runtime.routeGateway = await startProviderRouteGateway(route);
+      logEvent("info", "provider.route_attested", runtime.routeGateway.evidence());
+      env.OPENCODE_DISABLE_DEFAULT_PLUGINS = "true";
+      for (const key of Object.keys(env)) {
+        if (/^(?:http|https|all|no)_proxy$/i.test(key)) delete env[key];
+      }
+      env.NO_PROXY = "127.0.0.1";
+      workerProvider = {
+        npm: route.adapter,
+        name: "Bridge approved provider",
+        options: { baseURL: runtime.routeGateway.baseURL, apiKey: runtime.routeGateway.token },
+        models: {
+          [route.model]: { name: route.model, ...(route.limit ? { limit: route.limit } : {}) },
+        },
+      };
+      runtime.workerMetadata = workerMetadata;
     }
     env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
       plugin: [],
       mcp: {},
       instructions: [],
+      snapshot: false,
       formatter: false,
       lsp: false,
       share: "disabled",
       autoupdate: false,
-      enabled_providers: [metadata.provider],
-      ...(provider === undefined ? {} : { provider: { [metadata.provider]: provider } }),
+      enabled_providers: [workerMetadata.provider],
+      ...(route ? { model: workerModel, small_model: workerModel } : {}),
+      ...(workerProvider === undefined ? {} : { provider: { [workerMetadata.provider]: workerProvider } }),
       agent: {
         [agent]: {
           mode: metadata.mode,
-          model: metadata.provider + "/" + metadata.model,
+          model: workerModel,
           ...(metadata.variant ? { variant: metadata.variant } : {}),
           prompt: "Read only the files explicitly listed in the task, using the read tool. Report when another file must be added to scope.read.",
           permission: scopedReadPolicy(patterns),
@@ -2220,12 +2245,13 @@ async function createScopedReadRuntime({ cwd, agent, metadata, readScope, signal
     runtime.attest = async () => {
       const probe = await safeOpenCodeCommand(["debug", "agent", agent], workspace, timeout, { forcePure: true, runtimeContext: runtime });
       if (probe.exitCode !== 0) return false;
-      try { return verifyScopedReader(JSON.parse(probe.stdout), agent, metadata, patterns,
+      try { return verifyScopedReader(JSON.parse(probe.stdout), agent, workerMetadata, patterns,
         path.join(env.XDG_DATA_HOME, "opencode", "tool-output", "*")); }
       catch { return false; }
     };
     return runtime;
   } catch (error) {
+    await runtime.routeGateway?.close();
     const cleanup = await wipeIsolatedOpenCodeRuntime(runtime.root);
     if (!cleanup.ok) throw new Error("Scoped workspace setup and cleanup failed.");
     throw error;
@@ -3436,6 +3462,12 @@ async function enqueueQueueJob(job, parentJobId = "", { schedule = true, initial
   const jobId = makeQueueJobId(job.agent);
   const idempotencyKey = String(job.idempotencyKey || "").trim();
   const safeRequest = { ...normalizedJob };
+  try {
+    const policy = bindProviderRoutePolicy(process.env.CODEX_OPENCODE_PROVIDER_ROUTES, safeRequest.internalProviderRoutePolicySha256);
+    if (policy) safeRequest.internalProviderRoutePolicySha256 = policy;
+  } catch (error) {
+    return { ok: false, errorType: error.errorType, error: error.message, lockPlan };
+  }
   // Resolve defaults now: a later server must not choose a different account.
   if (lockPlan.runnerProfile !== undefined) safeRequest.runnerProfile = lockPlan.runnerProfile;
   if (lockPlan.runnerProfile !== undefined && normalizedJob.runnerProfile === undefined) {
