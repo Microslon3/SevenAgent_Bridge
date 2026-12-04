@@ -5,6 +5,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{self, Path, PathBuf};
 
 const MAX_DISPATCH_BYTES: usize = 4 * 1024 * 1024;
+const MAX_STDIN_BYTES: usize = 512 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +13,7 @@ pub(crate) struct Dispatch {
     command: String,
     args: Vec<String>,
     search_current_directory: bool,
+    pub(crate) stdin_text: Option<String>,
 }
 
 impl Dispatch {
@@ -32,10 +34,17 @@ impl Dispatch {
                 "NUL in Windows dispatch request",
             ));
         }
+        if request
+            .stdin_text
+            .as_ref()
+            .is_some_and(|text| text.len() > MAX_STDIN_BYTES)
+        {
+            return Err(io::Error::other("Windows dispatch input is too large"));
+        }
         Ok(request)
     }
 
-    pub(crate) fn resolve(self) -> io::Result<(PathBuf, Vec<OsString>)> {
+    pub(crate) fn resolve(self) -> io::Result<(PathBuf, Vec<OsString>, Option<String>)> {
         let search_path = std::env::var_os("PATH");
         let executable = resolve_executable(
             &self.command,
@@ -45,6 +54,7 @@ impl Dispatch {
         Ok((
             executable,
             self.args.into_iter().map(OsString::from).collect(),
+            self.stdin_text,
         ))
     }
 }

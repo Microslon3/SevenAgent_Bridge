@@ -44,14 +44,15 @@ test("V2 wildcard defaults and later overrides preserve permission authority", (
     ...["edit","shell","subagent","webfetch","websearch","external_directory","skill"].map(action=>({action,resource:"*",effect:"deny"}))]}), /wildcard grants/);
 });
 
-test("V2 run flags pin model variant and never use removed flags or shared servers", () => {
-  const { openCodeRunArgs } = createOpenCodeCommandRuntime({CONFIG:{openCodeCliMajor:"2",allowExternalPlugins:false}, OPENCODE_EXE:"opencode"});
-  const args = openCodeRunArgs("reviewer","--prompt-looking task",{provider:"openai",model:"gpt-6.1-sol",variant:"high"});
+test("V2 run flags pin the model variant on a private server and leave the prompt to stdin", () => {
+  const { openCodeRunArgs, commandShape } = createOpenCodeCommandRuntime({CONFIG:{openCodeCliMajor:"2",allowExternalPlugins:false}, OPENCODE_EXE:"opencode"});
+  const args = openCodeRunArgs("reviewer",{provider:"openai",model:"gpt-6.1-sol",variant:"high"});
   assert.ok(args.includes("--standalone"));
   assert.ok(args.includes("--model=openai/gpt-6.1-sol#high"));
   assert.ok(!args.includes("--pure"));
   assert.ok(!args.some(arg => arg.startsWith("--variant")));
-  assert.equal(args.at(-1), "Task:\n--prompt-looking task");
+  assert.equal(args.at(-1), "--model=openai/gpt-6.1-sol#high");
+  assert.match(commandShape("reviewer"), /prompt via stdin/);
 });
 
 test("V2 skill inventory retains authoritative origins", () => {

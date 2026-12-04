@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -11,13 +11,14 @@ import { test } from "node:test";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseWindowsProcessRows } from "../lib/windows-process-guard.js";
+import { MAX_PAYLOAD_STDIN_BYTES } from "../lib/process-input.js";
 
 const supervisor = fileURLToPath(new URL("../bin/process-supervisor.js", import.meta.url));
 const guard = process.env.BRIDGE_TEST_WINDOWS_PROCESS_GUARD;
 const windowsOnly = process.platform !== "win32" ? "requires Windows Job Objects" : false;
 const ownerExitTimeoutMs = 10_000;
 
-function launch(t, { native = true, guardPath = guard, command = process.execPath, args, cwd, payloadEnv, supervisorPath, timeoutMs = 15_000, watchdogMs, watchdogDeadlineAt }) {
+function launch(t, { native = true, guardPath = guard, command = process.execPath, args, cwd, payloadEnv, supervisorPath, stdinText, timeoutMs = 15_000, watchdogMs, watchdogDeadlineAt }) {
   if (native) assert.ok(guardPath, "Set BRIDGE_TEST_WINDOWS_PROCESS_GUARD to a built guard executable.");
   const nativeSettings = /^(path|pathext|systemroot|windir|psmodulepath|temp|tmp)$/i;
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => nativeSettings.test(key)));
@@ -45,7 +46,7 @@ function launch(t, { native = true, guardPath = guard, command = process.execPat
     events.push(event);
     if (event.type === "ready") {
       const deadlineAt = watchdogDeadlineAt ?? (watchdogMs ? Date.now() + watchdogMs : undefined);
-      child.stdin.write(`${JSON.stringify({ type: "launch", command, args, cwd, env: payloadEnv, timeoutMs, watchdogMs, watchdogDeadlineAt: deadlineAt })}\n`);
+      child.stdin.write(`${JSON.stringify({ type: "launch", command, args, cwd, env: payloadEnv, stdinText, timeoutMs, watchdogMs, watchdogDeadlineAt: deadlineAt })}\n`);
     }
   });
   let stdout = "";
@@ -112,6 +113,47 @@ test("guarded launch preserves normal exit, literal arguments and streams", { sk
     assert.equal(exit.payloadExitCode, 23);
     assert.equal(exit.payloadPid === pid, !native, "The opt-in route must run a separate native guard.");
   }
+});
+
+test("the supervisor sends multiline UTF-8 once on the payload's private stdin", { timeout: 20_000 }, async (t) => {
+  const marker = "PRIVATE_STDIN_FIXTURE_79ee";
+  const stdinText = `-${marker}\nКириллица и 🧪\n${"line with trailing space \n".repeat(5000)}last  `;
+  const expected = createHash("sha256").update(stdinText, "utf8").digest("hex");
+  const args = ["-e", `const digest=require('node:crypto').createHash('sha256');
+    process.stdin.on('data', chunk=>digest.update(chunk));
+    process.stdin.on('end', ()=>console.log(JSON.stringify({ args:process.argv.slice(1), sha256:digest.digest('hex') })));`];
+  for (const native of process.platform === "win32" ? [false, true] : [false]) {
+    const harness = launch(t, { native, args, stdinText });
+    await harness.finished;
+    const output = JSON.parse(harness.output().stdout);
+    assert.deepEqual(output.args, []);
+    assert.equal(output.sha256, expected);
+    const exit = harness.events.find(event => event.type === "exit");
+    assert.equal(exit.payloadExitCode, 0);
+    assert.doesNotMatch(JSON.stringify(harness.events) + harness.output().stderr, new RegExp(marker));
+  }
+});
+
+test("a closed payload input fails without including the input in diagnostics", { timeout: 20_000 }, async t => {
+  const marker = "PRIVATE_STDIN_CLOSED_FIXTURE";
+  const stdinText = marker.padEnd(MAX_PAYLOAD_STDIN_BYTES, "x");
+  const args = ["-e", "process.exit(0);"];
+  for (const native of process.platform === "win32" ? [false, true] : [false]) {
+    const harness = launch(t, { native, args, stdinText });
+    await harness.finished;
+    const exit = harness.events.find(event => event.type === "exit");
+    assert.equal(exit.reason, "payload_input_closed", `native guard: ${native}`);
+    assert.doesNotMatch(JSON.stringify(harness.events) + harness.output().stderr, new RegExp(marker));
+  }
+});
+
+test("the native timeout still terminates a payload that never consumes its input", { skip: windowsOnly, timeout: 15_000 }, async t => {
+  const harness = launch(t, { stdinText: "x".repeat(MAX_PAYLOAD_STDIN_BYTES),
+    args: ["-e", "setInterval(() => {}, 8000);"], timeoutMs: 1000 });
+  await harness.finished;
+  const exit = harness.events.find(event => event.type === "exit");
+  assert.equal(exit.reason, "timeout");
+  assert.equal(exit.treeTerminationConfirmed, true);
 });
 
 test("the native dispatcher resolves Windows commands in the requested cwd and PATH", { skip: windowsOnly, timeout: 20_000 }, async (t) => {

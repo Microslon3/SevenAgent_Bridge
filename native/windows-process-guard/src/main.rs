@@ -40,6 +40,7 @@ fn main() {
         Heartbeat(u64),
         TimerExpired(Expiry),
         OwnerGone,
+        PayloadInputClosed,
         PayloadExited(io::Result<u32>),
     }
 
@@ -215,30 +216,41 @@ fn main() {
     } else {
         Duration::from_secs(5)
     };
-    let (executable, args) = if args.peek().is_some_and(|flag| flag == "--dispatch") {
-        args.next();
-        if args.next().is_some() {
-            fail_launch(
-                &mut status,
-                "EINVAL",
-                "dispatch arguments must arrive on the owner pipe",
-            );
-        }
-        status
-            .report(format_args!("dispatching"))
-            .unwrap_or_else(|error| {
-                fail(format_args!(
-                    "cannot authenticate Windows dispatch: {error}"
-                ))
-            });
-        let request = dispatch::Dispatch::read(io::stdin().lock())
-            .unwrap_or_else(|error| fail_launch(&mut status, "EINVAL", error));
-        request
-            .resolve()
-            .unwrap_or_else(|error| fail_launch(&mut status, spawn_error_code(&error), error))
-    } else {
-        parse_payload(args).unwrap_or_else(|error| fail_launch(&mut status, "EINVAL", error))
-    };
+    let with_stdin = args.peek().is_some_and(|flag| flag == "--dispatch-stdin");
+    let (executable, args, stdin_text) =
+        if with_stdin || args.peek().is_some_and(|flag| flag == "--dispatch") {
+            args.next();
+            if args.next().is_some() {
+                fail_launch(
+                    &mut status,
+                    "EINVAL",
+                    "dispatch arguments must arrive on the owner pipe",
+                );
+            }
+            status
+                .report(format_args!("dispatching"))
+                .unwrap_or_else(|error| {
+                    fail(format_args!(
+                        "cannot authenticate Windows dispatch: {error}"
+                    ))
+                });
+            let request = dispatch::Dispatch::read(io::stdin().lock())
+                .unwrap_or_else(|error| fail_launch(&mut status, "EINVAL", error));
+            if request.stdin_text.is_some() != with_stdin {
+                fail_launch(
+                    &mut status,
+                    "EINVAL",
+                    "dispatch input does not match the launch mode",
+                );
+            }
+            request
+                .resolve()
+                .unwrap_or_else(|error| fail_launch(&mut status, spawn_error_code(&error), error))
+        } else {
+            let (executable, args) = parse_payload(args)
+                .unwrap_or_else(|error| fail_launch(&mut status, "EINVAL", error));
+            (executable, args, None)
+        };
 
     let job = Job::create(&JobLimits::new().kill_on_close(true)).unwrap_or_else(|error| {
         fail_launch(
@@ -272,6 +284,15 @@ fn main() {
         });
 
     let mut launch = Launch::new(executable);
+    let payload_input = stdin_text.map(|text| {
+        let (reader, writer) = io::pipe().unwrap_or_else(|error| {
+            fail_launch(&mut status, "windows_guard_payload_input_failed", error)
+        });
+        (reader, writer, text)
+    });
+    if let Some((reader, _, _)) = &payload_input {
+        launch.stdin(reader);
+    }
     let stdout = io::stdout();
     let stderr = io::stderr();
     launch
@@ -298,6 +319,24 @@ fn main() {
             format_args!("cannot spawn payload: {error}"),
         );
     });
+    drop(launch);
+    let input_receiver = payload_input.map(|(reader, mut writer, text)| {
+        drop(reader);
+        let input_events = events.clone();
+        let (delivered, receiver) = mpsc::channel();
+        thread::Builder::new()
+            .name("bridge-payload-stdin".into())
+            .spawn(move || {
+                let success = writer.write_all(text.as_bytes()).is_ok();
+                drop(writer);
+                let _ = delivered.send(success);
+                if !success {
+                    let _ = input_events.send(Event::PayloadInputClosed);
+                }
+            })
+            .unwrap_or_else(|error| fail(format_args!("cannot deliver payload input: {error}")));
+        receiver
+    });
     status
         .report(format_args!("started"))
         .unwrap_or_else(|error| fail(format_args!("cannot report payload launch: {error}")));
@@ -315,14 +354,24 @@ fn main() {
         })
         .unwrap_or_else(|error| fail(format_args!("cannot watch payload: {error}")));
 
-    let event = wait_for_exit(next_event, timers)
+    let mut event = wait_for_exit(next_event, timers)
         .unwrap_or_else(|error| fail(format_args!("cannot check supervisor timers: {error}")));
+    if matches!(event, Event::PayloadExited(_)) {
+        if let Some(receiver) = input_receiver {
+            if receiver.recv_timeout(Duration::from_millis(250)) != Ok(true) {
+                event = Event::PayloadInputClosed;
+            }
+        }
+    }
     let mut timer_reason = None;
     let (exit_code, report) = match event {
-        Event::Terminate | Event::TimerExpired(_) => {
+        Event::Terminate | Event::TimerExpired(_) | Event::PayloadInputClosed => {
             let code = if let Event::TimerExpired(expiry) = event {
                 timer_reason = Some(expiry.reason());
                 expiry.exit_code()
+            } else if matches!(event, Event::PayloadInputClosed) {
+                timer_reason = Some("payload_input_closed");
+                GUARD_FAILURE as u32
             } else {
                 CANCELLED
             };

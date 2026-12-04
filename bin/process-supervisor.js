@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isFullyQualifiedWindowsExe, parseWindowsProcessRows, readWindowsProcessTable } from "../lib/windows-process-guard.js";
+import { validPayloadStdin } from "../lib/process-input.js";
 
 const PROTOCOL_VERSION = 1;
 const MAX_CONTROL_LINE_CHARS = 4 * 1024 * 1024;
@@ -78,7 +79,7 @@ async function openWindowsGuardStatus() {
           socket.setTimeout(0);
           launch.resolve(result);
           if (result !== "started") { socket.destroy(); return; }
-        } else if (guardSocket === socket && launchReported && /^job_(?:closed|(?:empty|terminated|termination_failed)(?::(?:timeout|watchdog_expired))?)$/.test(result)) {
+        } else if (guardSocket === socket && launchReported && /^job_(?:closed|(?:empty|terminated|termination_failed)(?::(?:timeout|watchdog_expired|payload_input_closed))?)$/.test(result)) {
           termination.resolve(result);
           socket.destroy();
           return;
@@ -644,8 +645,8 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
   };
 
   const finishWindowsJob = (requestedReason, report) => {
-    const [jobResult, guardTimer] = (report || "").split(":");
-    const reason = guardTimer || requestedReason;
+    const [jobResult, guardReason] = (report || "").split(":");
+    const reason = guardReason || requestedReason;
     const jobObject = jobResult.slice("job_".length) || "unconfirmed";
     const containmentGuarantee = "windows_job_object";
     const treeTerminationConfirmed = directChildClosed && jobResult === "job_empty";
@@ -660,8 +661,8 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
       terminationBestEffortSucceeded: bestEffortSucceeded,
       containmentGuarantee,
       jobObject,
-      guardTimer,
-      errorType: treeTerminationConfirmed ? "" : "termination_unconfirmed",
+      guardTimer: guardReason === "timeout" || guardReason === "watchdog_expired" ? guardReason : undefined,
+      errorType: treeTerminationConfirmed ? (reason === "payload_input_closed" ? reason : "") : "termination_unconfirmed",
     });
   };
 
@@ -911,6 +912,7 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
         const request = Buffer.from(JSON.stringify({
           command: message.command.toWellFormed(),
           args: message.args.map((argument) => argument.toWellFormed()),
+          stdinText: message.stdinText?.toWellFormed(),
           searchCurrentDirectory: process.env.NoDefaultCurrentDirectoryInExePath === undefined,
         }));
         if (request.length > MAX_WINDOWS_DISPATCH_BYTES) {
@@ -923,7 +925,7 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
       const args = guard ? [
         guardStatus.pipe, String(watchdogDeadlineAt), "--timers", String(timeoutMs), String(watchdogMs),
         "--job-confirm-ms", String(terminationConfirmMs),
-        "--dispatch",
+        message.stdinText === undefined ? "--dispatch" : "--dispatch-stdin",
       ] : message.args;
       payload = spawn(guard || message.command, args, {
         cwd: message.cwd || process.cwd(),
@@ -931,7 +933,7 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
         shell: false,
         windowsHide: true,
         detached: process.platform !== "win32",
-        stdio: [guard ? "pipe" : "ignore", "pipe", "pipe"],
+        stdio: [guard || message.stdinText !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
       });
     } catch (error) {
       spawnErrorCode = String(error?.code || "spawn_failed");
@@ -944,6 +946,9 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
       // Frame the launch before any heartbeat or cancellation can reach the owner pipe.
       payload.stdin.on("error", () => {});
       payload.stdin.write(dispatchFrame);
+    } else if (payloadPid && message.stdinText !== undefined) {
+      payload.stdin.on("error", () => { void requestTermination("payload_input_closed"); });
+      payload.stdin.end(message.stdinText, "utf8");
     }
     payloadStartedAtMs = Date.now();
     payloadStartedAt = new Date(payloadStartedAtMs).toISOString();
@@ -1026,7 +1031,7 @@ function createSupervisor({ supervisorIdentity = "", identityValid = true } = {}
     }
     if (!firstMessageSeen) {
       firstMessageSeen = true;
-      if (!validLaunchMessage(message)) {
+      if (!validLaunchMessage(message) || !validPayloadStdin(message.stdinText)) {
         await protocolFailure(message.type === "launch" ? "invalid_launch" : "first_message_must_be_launch");
         return;
       }

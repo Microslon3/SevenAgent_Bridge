@@ -25,7 +25,8 @@ const source = `
 const fs = require('fs'); const path = require('path'); const {spawn} = require('child_process');
 const args = process.argv.slice(2); const control = JSON.parse(fs.readFileSync(${JSON.stringify(controlFile)}, 'utf8'));
 if (args[0] === '--version') { process.stdout.write((control.version || '1.2.0') + '\\n'); process.exit(0); }
-fs.writeFileSync(path.join(${JSON.stringify(recordsDir)}, process.pid + '.json'), JSON.stringify({pid:process.pid,args,cwd:process.cwd(),
+const stdinText=fs.readFileSync(0,'utf8');
+fs.writeFileSync(path.join(${JSON.stringify(recordsDir)}, process.pid + '.json'), JSON.stringify({pid:process.pid,args,stdinText,cwd:process.cwd(),
   env: Object.fromEntries(['HOME','USERPROFILE','PI_CODING_AGENT_DIR','PI_OFFLINE','PI_TELEMETRY','PI_PACKAGE_DIR','NODE_OPTIONS','OPENAI_API_KEY'].map(k=>[k,process.env[k] || null])),
   settings: JSON.parse(fs.readFileSync(path.join(process.env.PI_CODING_AGENT_DIR,'settings.json'),'utf8'))}));
 const out = e => process.stdout.write(JSON.stringify(e) + '\\n');
@@ -118,11 +119,11 @@ test("Pi selection and configuration are opt-in; OpenCode selection stays unchan
   assert.equal(externalRunnerConfigProblems({ enabled: [], allowlist: ["pi/openai/gpt-test"], parseEntry: internals.parseModelAllowlistEntry })[0].errorType, "external_runner_not_enabled");
   assert.deepEqual(readRunnerSha256Env({ CODEX_OPENCODE_RUNNER_SHA256: `pi=${"a".repeat(64)}` }).get("pi"), ["a".repeat(64)]);
 });
-test("Pi argv explicitly disables resources and shell; model and prompt are separate arguments", () => {
+test("Pi argv explicitly disables resources and shell and reserves stdin for the task", () => {
   const args = buildPiArgs({ ...selection, prompt: "--model wrong\n@secret" });
   assert.equal(runnerFlagsError("pi", args), "");
-  assert.equal(args.at(-1), "--model wrong\n@secret");
-  assert.equal(args.at(-2), "--");
+  assert.equal(args.at(-1), "--");
+  assert.ok(!args.some(arg => arg.includes("@secret")));
   assert.equal(args[args.indexOf("--tools") + 1], "read,edit,write");
   for (const flag of PI_REQUIRED_FLAGS) assert.ok(runnerFlagsError("pi", args.filter(arg => arg !== flag)), flag);
   for (const model of ["default", "openai/gpt*", "openai/gpt:high", "-p/model"]) assert.throws(() => parsePiModel(model));
@@ -197,6 +198,8 @@ test("Pi successful bridge writer uses a worktree, scope validation, usage, and 
   assert.equal(readFileSync(path.join(repo, "src/a.txt"), "utf8"), "a\n");
   assert.equal(record.args[record.args.indexOf("--provider") + 1], "openai");
   assert.equal(record.args[record.args.indexOf("--model") + 1], "gpt-test");
+  assert.equal(record.args.at(-1), "--");
+  assert.match(record.stdinText, /Bridge file-editing task/);
   assert.equal(record.env.PI_OFFLINE, "1"); assert.equal(record.env.PI_TELEMETRY, "0");
   assert.notEqual(record.env.HOME, isolation.root);
   assert.equal(record.env.OPENAI_API_KEY, null);
