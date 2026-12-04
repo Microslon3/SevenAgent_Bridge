@@ -219,8 +219,9 @@ The effective OpenCode V1 provider must declare this adapter, the named model
 and an explicit HTTPS `options.baseURL` at the approved origin. Its path becomes
 the Chat Completions API prefix. Embedded URL credentials, query strings and
 fragments are refused. Set `apiKeyEnv` only when the upstream endpoint needs a
-bearer credential. The variable is read by Bridge after route approval. The
-worker receives a temporary credential for the local Bridge gateway. Select
+bearer credential. Set `apiKeyProfile` to bind that variable to a specific
+OpenCode `runnerProfile`. Bridge checks the binding before reading the variable.
+The worker receives a temporary credential for the local Bridge gateway. Select
 `scopeContract.modelRequirement` explicitly when more than one primary route is
 approved. With a single primary route, omitting the selection uses the configured
 role model if it matches that route. A dry run checks model selection. A live run also checks
@@ -249,8 +250,10 @@ before accepting the result.
 
 Manifest-pinned `sanitizedWorkspace` jobs on V1 use the Bridge's pinned reader
 model, even when the policy lists other routes. Include the pinned
-`openai/gpt-5.6-terra` route with a matching operator-configured adapter and HTTPS
-address. The gateway uses only the credential selected by that route.
+`openai/gpt-5.6-terra` route with an approved adapter, HTTPS address and
+`apiKeyEnv`. For a named profile, set `apiKeyProfile` to its exact ID. For the
+default account without a profile ID, omit `apiKeyProfile`. The gateway uses
+the bound bearer credential and keeps it in the Bridge process.
 
 Other execution routes refuse payload dispatch while the policy is set. Retries
 reuse the job's approved route policy and check the effective configuration again.

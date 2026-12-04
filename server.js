@@ -2159,45 +2159,53 @@ async function safeOpenCodeCommand(args, cwd, timeoutMs = 1000 * 30, { forcePure
 
 async function createAttestedOpenCodeRuntime({ cwd, agent, metadata, readScope, routedWriter, routedSanitizedReader, routes, modelRequirement, signal }) {
   if (CONFIG.openCodeCliMajor === "2") throw new Error("Attested worker permissions require OpenCode V1 " + SCOPED_OPENCODE_VERSION + ".");
-  const timeout = CONFIG.attestationCommandTimeoutMs;
-  const version = await safeOpenCodeCommand(["--version"], cwd, timeout, { forcePure: true, runtimeContext: { env: buildOpenCodeEnv() } });
-  if (version.exitCode !== 0 || version.stdout.trim() !== SCOPED_OPENCODE_VERSION) {
-    throw new Error("Attested worker permissions require OpenCode " + SCOPED_OPENCODE_VERSION + ".");
-  }
-  signal?.throwIfAborted();
-  const normal = buildOpenCodeEnv();
-  const source = await safeOpenCodeCommand(["debug", "config"], cwd, timeout, { forcePure: true, runtimeContext: { env: normal } });
-  if (source.exitCode !== 0) throw new Error("Could not load the operator's provider configuration for the isolated worker.");
-  let config;
-  try { config = JSON.parse(source.stdout); }
-  catch { throw new Error("Could not verify the operator's provider configuration for the isolated worker."); }
-  if (config?.disabled_providers?.includes(metadata.provider)
-    || (config?.enabled_providers && !config.enabled_providers.includes(metadata.provider))) {
-    throw new Error("The worker's provider is disabled in the operator configuration.");
-  }
-  const provider = config?.provider && Object.hasOwn(config.provider, metadata.provider)
-    ? config.provider[metadata.provider] : undefined;
-  const route = routes ? attestProviderRoute(routes, metadata, modelRequirement, config) : null;
-  let writerPolicy;
-  if (!readScope && !routedSanitizedReader) {
-    if (!route) throw new Error("Attested repository access requires an approved provider route.");
-    const role = await safeOpenCodeCommand(["debug", "agent", agent], cwd, timeout, { forcePure: true, runtimeContext: { env: normal } });
-    let rawRole;
-    try { if (role.exitCode === 0) rawRole = JSON.parse(role.stdout); }
-    catch { /* Missing or malformed role evidence is refused below. */ }
-    if (routedWriter) {
-      const currentRole = normalizeAgentDebugMetadata(rawRole, agent);
-      if (currentRole?.permissionProfileSha256 === metadata.permissionProfileSha256) writerPolicy = repositoryWriterPolicy(rawRole);
-      if (!writerPolicy) throw Object.assign(new Error("The original writer role changed or could not attest protected edits and repository tools."),
-        { errorType: "provider_route_writer_policy_unverified" });
-    } else if (!repositoryReadToolsAllowed(rawRole || {})) {
-      throw Object.assign(new Error("The original role did not attest unrestricted read, glob and grep permissions."),
-        { errorType: "provider_route_reader_policy_unverified" });
-    }
-  }
-  signal?.throwIfAborted();
   const runtime = await createIsolatedOpenCodeRuntime();
   try {
+    const operatorEnv = buildOpenCodeEnv({}, { sanitized: routedSanitizedReader });
+    // Sanitized route discovery reads trusted configuration with private data and cache paths.
+    const normal = routedSanitizedReader ? {
+      ...runtime.env,
+      XDG_CONFIG_HOME: operatorEnv.XDG_CONFIG_HOME,
+      ...(operatorEnv.OPENCODE_CONFIG_DIR ? { OPENCODE_CONFIG_DIR: operatorEnv.OPENCODE_CONFIG_DIR } : {}),
+      OPENCODE_CONFIG_CONTENT: "{}",
+      OPENCODE_DISABLE_DEFAULT_PLUGINS: "true",
+    } : operatorEnv;
+    const timeout = CONFIG.attestationCommandTimeoutMs;
+    const version = await safeOpenCodeCommand(["--version"], cwd, timeout, { forcePure: true, runtimeContext: { env: normal } });
+    if (version.exitCode !== 0 || version.stdout.trim() !== SCOPED_OPENCODE_VERSION) {
+      throw new Error("Attested worker permissions require OpenCode " + SCOPED_OPENCODE_VERSION + ".");
+    }
+    signal?.throwIfAborted();
+    const source = await safeOpenCodeCommand(["debug", "config"], cwd, timeout, { forcePure: true, runtimeContext: { env: normal } });
+    if (source.exitCode !== 0) throw new Error("Could not load the operator's provider configuration for the isolated worker.");
+    let config;
+    try { config = JSON.parse(source.stdout); }
+    catch { throw new Error("Could not verify the operator's provider configuration for the isolated worker."); }
+    if (config?.disabled_providers?.includes(metadata.provider)
+      || (config?.enabled_providers && !config.enabled_providers.includes(metadata.provider))) {
+      throw new Error("The worker's provider is disabled in the operator configuration.");
+    }
+    const provider = config?.provider && Object.hasOwn(config.provider, metadata.provider)
+      ? config.provider[metadata.provider] : undefined;
+    const route = routes ? attestProviderRoute(routes, metadata, modelRequirement, config) : null;
+    let writerPolicy;
+    if (!readScope && !routedSanitizedReader) {
+      if (!route) throw new Error("Attested repository access requires an approved provider route.");
+      const role = await safeOpenCodeCommand(["debug", "agent", agent], cwd, timeout, { forcePure: true, runtimeContext: { env: normal } });
+      let rawRole;
+      try { if (role.exitCode === 0) rawRole = JSON.parse(role.stdout); }
+      catch { /* Missing or malformed role evidence is refused below. */ }
+      if (routedWriter) {
+        const currentRole = normalizeAgentDebugMetadata(rawRole, agent);
+        if (currentRole?.permissionProfileSha256 === metadata.permissionProfileSha256) writerPolicy = repositoryWriterPolicy(rawRole);
+        if (!writerPolicy) throw Object.assign(new Error("The original writer role changed or could not attest protected edits and repository tools."),
+          { errorType: "provider_route_writer_policy_unverified" });
+      } else if (!repositoryReadToolsAllowed(rawRole || {})) {
+        throw Object.assign(new Error("The original role did not attest unrestricted read, glob and grep permissions."),
+          { errorType: "provider_route_reader_policy_unverified" });
+      }
+    }
+    signal?.throwIfAborted();
     const workspace = readScope ? path.join(runtime.root, "workspace") : await realpath(cwd);
     let patterns;
     if (readScope) {
@@ -2221,7 +2229,14 @@ async function createAttestedOpenCodeRuntime({ cwd, agent, metadata, readScope, 
     const workerModel = workerMetadata.provider + "/" + workerMetadata.model;
     let workerProvider = provider;
     if (route) {
-      runtime.routeGateway = await startProviderRouteGateway(route);
+      const selectedProfile = openCodeProfileRuntime.current();
+      if (routedSanitizedReader && selectedProfile && !selectedProfile.dataHome) {
+        throw Object.assign(new Error("The selected OpenCode profile could not be resolved."), { errorType: "sanitized_auth_unusable" });
+      }
+      runtime.routeGateway = await startProviderRouteGateway(route, {
+        profileId: selectedProfile?.id,
+        requireSelectedAccount: routedSanitizedReader,
+      });
       env.OPENCODE_DISABLE_DEFAULT_PLUGINS = "true";
       for (const key of Object.keys(env)) {
         if (/^(?:http|https|all|no)_proxy$/i.test(key)) delete env[key];
