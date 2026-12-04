@@ -42,8 +42,10 @@ records and 5,000 OpenCode event lines. Options `--seed`, `--history`,
 
 ## Read the report
 
-- Each `cold` sample starts a new process and reports startup and the remaining
-  initialize time separately. The host filesystem cache stays as-is. The first call of each scenario on the shared session is
+- Each `cold` sample starts a new process and reports time to the OS spawn event
+  and the remaining initialize round trip separately. The round trip includes
+  server startup after spawn. The host filesystem cache stays as-is. The first
+  call of each scenario on the shared session is
   `first`. Warmups are saved as `warmup`. Only measured `warm` samples contribute
   to the warm p50/p95. The CLI uses nearest-rank percentiles. Use at least
   20 measured samples before interpreting p95. CI uses a short sample set to

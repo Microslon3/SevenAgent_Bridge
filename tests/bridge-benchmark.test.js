@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { summarize, compareReports, treeMetrics } from "../bin/benchmarks/metrics.js";
+import { summarize, compareReports, treeMetrics, parseIntegrationTiming } from "../bin/benchmarks/metrics.js";
 
 test("latency summaries keep expected refusals and cancellations out of successful samples", () => {
   const samples = [
@@ -47,6 +47,12 @@ test("a sampled extra child increases both the process count and summed RSS", ()
   assert.equal(treeMetrics(rows, 9), null);
 });
 
+test("integration timing retains Bridge phase duration and operation counts without descriptions", () => {
+  const parsed = parseIntegrationTiming("Other detail\nIntegration timing: total 19 ms\n"
+    + "  patchCollect: 11 ms over 2 call(s) (git patch)\n  validation: 3 ms over 1 call(s) (validation command)");
+  assert.deepEqual(parsed, { totalMs: 19, phases: { patchCollect: { ms: 11, calls: 2 }, validation: { ms: 3, calls: 1 } } });
+});
+
 if (process.env.BRIDGE_BENCH_TEST_REPORT) test("the published paired report covers every workload and contains only fixture evidence", async () => {
   const raw = await readFile(process.env.BRIDGE_BENCH_TEST_REPORT, "utf8");
   assert.doesNotMatch(raw, /BENCH_(?:RESULT|CONFIDENTIAL|read|scoped|write)|(?:[A-Z]:\\\\|\/tmp\/|\/var\/folders\/|\/private\/var\/|file:\/\/)/i);
@@ -78,6 +84,10 @@ if (process.env.BRIDGE_BENCH_TEST_REPORT) test("the published paired report cove
         if (scenario === "write") {
           assert.ok(sample.integrationPreviewMs > 0 && sample.integrationApplyMs > 0);
           assert.match(sample.evidence.patchSha256, /^[0-9a-f]{64}$/);
+          for (const timing of [sample.previewTiming, sample.applyTiming]) {
+            assert.ok(timing.totalMs > 0);
+            assert.ok(Object.values(timing.phases).some(phase => phase.calls > 0));
+          }
         }
       }
     }

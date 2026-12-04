@@ -52,7 +52,7 @@ async function openBridge(fixture, native, guard) {
     await client.connect(transport, { timeout: 20000 });
     if (!client.getServerVersion()?.name) throw new Error("Missing MCP initialize response.");
     const elapsedMs = round(performance.now() - started);
-    return { client, transport, elapsedMs, spawnMs: transport.spawnMs, initializeMs: round(elapsedMs - transport.spawnMs) };
+    return { client, transport, elapsedMs, spawnMs: transport.spawnMs, initializeRoundTripMs: round(elapsedMs - transport.spawnMs) };
   } catch (error) {
     await client.close().catch(() => {});
     throw error;
@@ -70,8 +70,8 @@ async function profile(mode, settings, native, guard) {
       const start = performance.now();
       try {
         bridge = await openBridge(fixture, native, guard);
-        samples.push({ scenario: "initialize", stage: "cold", elapsedMs: bridge.elapsedMs, processStartMs: bridge.spawnMs,
-          initializeMs: bridge.initializeMs, outcome: "completed", matched: true });
+        samples.push({ scenario: "initialize", stage: "cold", elapsedMs: bridge.elapsedMs, transportSpawnMs: bridge.spawnMs,
+          initializeRoundTripMs: bridge.initializeRoundTripMs, outcome: "completed", matched: true });
       } catch (error) {
         if (process.env.BRIDGE_BENCH_DEBUG === "1") console.error(error);
         samples.push({ scenario: "initialize", stage: "cold", elapsedMs: round(performance.now() - start), outcome: "error", matched: false });

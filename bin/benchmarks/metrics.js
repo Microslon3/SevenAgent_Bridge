@@ -16,6 +16,16 @@ export function percentile(values, fraction) {
   return ordered.length ? ordered[Math.ceil(ordered.length * fraction) - 1] : null;
 }
 
+export function parseIntegrationTiming(text) {
+  const section = /(?:^|\n)Integration timing: total (\d+) ms\r?\n((?:  [^\r\n]+(?:\r?\n|$))*)/.exec(text);
+  if (!section) return null;
+  const phases = {};
+  for (const [, name, ms, calls] of section[2].matchAll(/^  ([A-Za-z]+): (\d+) ms over (\d+) call\(s\)/gm)) {
+    phases[name] = { ms: Number(ms), calls: Number(calls) };
+  }
+  return { totalMs: Number(section[1]), phases };
+}
+
 export function summarize(samples) {
   const groups = new Map();
   for (const sample of samples) {

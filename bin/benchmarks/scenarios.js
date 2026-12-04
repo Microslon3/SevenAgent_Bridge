@@ -3,11 +3,11 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { performance } from "node:perf_hooks";
-import { digest } from "./metrics.js";
+import { digest, parseIntegrationTiming } from "./metrics.js";
 import { observeTree } from "./tree.js";
 
 const terminal = new Set(["completed", "failed", "cancelled", "interrupted", "not_resumable"]);
-const fieldsForTiming = /^(?:Timing(?: ms)?:|Phases:|\s+openCodeRun split:|\s+[A-Za-z]+\s*=|Integration timing)/i;
+const fieldsForTiming = /^(?:Timing(?: ms)?:|Phases:|\s+openCodeRun split:|\s+[A-Za-z]+\s*=)/i;
 const rounded = value => Math.round(value * 1000) / 1000;
 const textOf = result => result.content?.map(item => item.text || "").join("\n") || "";
 
@@ -208,8 +208,11 @@ export function scenarios({ client, fixture, settings, transport }) {
       const applied = await measure({ ...args, dryRun: false, reviewed: true, previewReceipt: receipt });
       assert.match(applied.text, /^Status: applied$/m);
       assert.equal(digest(await readFile(path.join(fixture.repo, file))), fixture.writeHash, "Patched Git file");
+      const previewTiming = parseIntegrationTiming(preview.text);
+      const applyTiming = parseIntegrationTiming(applied.text);
+      assert.ok(previewTiming && applyTiming, "Bridge integration phase timings");
       return { ...written, integrationPreviewMs: preview.ms, integrationApplyMs: applied.ms,
-        previewPhaseMs: parseTimings(preview.text), applyPhaseMs: parseTimings(applied.text), landedFile: file,
+        previewTiming, applyTiming, landedFile: file,
         evidence: { ...written.evidence, patchSha256: receipt.patchSha256, appliedFileSha256: fixture.writeHash } };
     },
     async queue() { return queuedPair(false); },
