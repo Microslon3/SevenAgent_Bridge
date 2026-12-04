@@ -37,6 +37,8 @@ const LEGACY_PUBLISH_ENTRIES = Object.freeze([
   "opencode/agents",
   "opencode/skills",
   "opencode/.gitignore",
+  "opencode/cortexkit-server/package.json",
+  "opencode/cortexkit-server/package-lock.json",
   "opencode/plugin-integrity-manifest.json",
   "node_modules",
 ]);
@@ -364,6 +366,8 @@ async function runSelfTest() {
       "opencode/skills/agent-suitability-check/SKILL.md",
       "opencode/skills/builder-safety/SKILL.md",
       "opencode/.gitignore",
+      "opencode/cortexkit-server/package.json",
+      "opencode/cortexkit-server/package-lock.json",
       "opencode/plugin-integrity-manifest.json",
       "node_modules/fixture/index.js",
     ];

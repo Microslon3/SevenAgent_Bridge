@@ -11,9 +11,10 @@ const fakeAuditor = String.raw`
   for (const required of ["audit", "--package-lock-only", "--ignore-scripts", "--json", "--audit-level=moderate"]) {
     if (!flags.includes(required)) process.exit(2);
   }
-  const mode = path.basename(process.cwd()) === "opencode" ? "opencode"
+  const mode = path.basename(process.cwd()) === "cortexkit-server" ? "opencode"
     : flags.includes("--include=dev") ? "development" : "production";
   if (mode !== "development" && !flags.includes("--omit=dev")) process.exit(2);
+  if ((mode === "opencode") !== flags.includes("--legacy-peer-deps")) process.exit(2);
   const scenario = SCENARIO[mode];
   if (scenario === "registry") {
     console.log(JSON.stringify({ error: { code: "EAI_AGAIN" } }));
@@ -43,7 +44,7 @@ test("audits every tracked npm lockfile and shows scopes separately", async (t) 
   assert.deepEqual(report.results.map(({ lockfile, scope, status }) => [lockfile, scope, status]), [
     ["package-lock.json", "root production", "passed"],
     ["package-lock.json", "root including development", "findings"],
-    ["opencode/package-lock.json", "optional OpenCode", "findings"],
+    ["opencode/cortexkit-server/package-lock.json", "optional OpenCode V1 Gemini", "findings"],
   ]);
   assert.equal(report.results[0].audit.metadata.vulnerabilities.low, 1);
 });

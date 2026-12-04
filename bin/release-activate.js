@@ -1657,6 +1657,8 @@ async function selfTestCheckedBuild(fixture) {
   await write("opencode/agents/a.md", "agent\n");
   await write("opencode/skills/s/SKILL.md", "skill\n");
   await write("opencode/.gitignore", "log/\n");
+  await write("opencode/cortexkit-server/package.json", "{}\n");
+  await write("opencode/cortexkit-server/package-lock.json", "{}\n");
   const configFile = await write("opencode/opencode.jsonc", "{}\n");
   const settingFile = await write("opencode/antigravity.json", "{}\n");
   await write("opencode/plugin-integrity-manifest.json", `${JSON.stringify({
