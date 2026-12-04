@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { parseArguments, runSetup } from "../bin/setup.js";
 
-test("V2 Gemini setup dry-run pins plural plugin config, runtime tree and bridge manifest", async t => {
-  const base = await mkdtemp(path.join(tmpdir(), "bridge-v2-gemini-setup-"));
+async function setupFixture(t) {
+  const base = await realpath(await mkdtemp(path.join(tmpdir(), "bridge-v2-gemini-setup-")));
   t.after(() => rm(base, { recursive: true, force: true }));
   const packagePrefix = path.join(base, "plugin-prefix");
   const fixtureExecutable = path.join(base, process.platform === "win32" ? "opencode.exe" : "opencode");
@@ -50,9 +50,14 @@ test("V2 Gemini setup dry-run pins plural plugin config, runtime tree and bridge
     },
     log: line => messages.push(String(line)),
   };
+  return { base, options, context, messages, packagePrefix, packageRoot, files };
+}
+
+test("V2 Gemini setup dry-run pins plural plugin config, runtime tree and bridge manifest", async t => {
+  const { base, options, context, messages, packagePrefix, packageRoot, files } = await setupFixture(t);
   const result = await runSetup(options, context);
   assert.equal(result, 0);
-  assert.equal(await import("node:fs/promises").then(({ access }) => access(path.join(base, "runtime")).then(() => true, () => false)), false);
+  await assert.rejects(access(path.join(base, "runtime")), { code: "ENOENT" });
   const output = messages.join("\n");
   assert.match(output, /plugins/);
   assert.match(output, /v2-plugin-integrity-manifest\.json/);
@@ -66,5 +71,54 @@ test("V2 Gemini setup dry-run pins plural plugin config, runtime tree and bridge
   await writeFile(serverFile, files["node_modules/@cortexkit/opencode-antigravity-auth/server.js"]);
   await writeFile(path.join(packagePrefix, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, changed: true }));
   await assert.rejects(runSetup(options, context), /do not match the approved SHA-256/);
+});
 
+test("a Gemini package that changed after setup preview is refused before client and login changes", async t => {
+  const { options, context, packageRoot, files, messages } = await setupFixture(t);
+  const currentConfig = [
+    '[mcp_servers.other]', 'command = "existing-fixture"', '',
+    '[mcp_servers.opencode]', 'command = "prior-installation"', '',
+    '[mcp_servers.opencode.env]', 'CODEX_OPENCODE_CLI_MAJOR = "2"',
+    `XDG_DATA_HOME = ${JSON.stringify(options.opencodeDataHome)}`, '',
+  ].join("\n");
+  const accountFile = path.join(options.runtimeDir, "opencode", "antigravity-accounts.json");
+  const credentialFixture = '{"fixture":"dummy-account-secret"}\n';
+  await mkdir(path.dirname(accountFile), { recursive: true });
+  await mkdir(options.codexHome, { recursive: true });
+  await writeFile(accountFile, credentialFixture);
+  await writeFile(options.configPath, currentConfig);
+
+  assert.equal(await runSetup(options, context), 0);
+  let confirmed = false;
+  await assert.rejects(runSetup({ ...options, dryRun: false }, { ...context, confirm: async () => {
+    confirmed = true;
+    await writeFile(path.join(packageRoot, "server.js"), "export default { changedAfterReview: true };\n");
+    return true;
+  } }), /do not match the approved SHA-256/);
+  assert.equal(confirmed, true);
+  assert.equal(await readFile(options.configPath, "utf8"), currentConfig);
+  assert.equal(await readFile(accountFile, "utf8"), credentialFixture);
+  await assert.rejects(access(path.join(options.stateDir, "v2-plugin-integrity-manifest.json")), { code: "ENOENT" });
+  await writeFile(path.join(packageRoot, "server.js"), files["node_modules/@cortexkit/opencode-antigravity-auth/server.js"]);
+  assert.equal(await runSetup(options, context), 0);
+  assert.equal(await readFile(options.configPath, "utf8"), currentConfig);
+  assert.equal(await readFile(accountFile, "utf8"), credentialFixture);
+  assert.doesNotMatch(messages.join("\n"), /dummy-account-secret/);
+});
+
+test("Gemini package verification rejects a link even when its destination matches the approved bytes", async t => {
+  const { base, options, context, packageRoot, files } = await setupFixture(t);
+  const entry = path.join(packageRoot, "server.js");
+  const original = path.join(base, "elsewhere.js");
+  await writeFile(original, files["node_modules/@cortexkit/opencode-antigravity-auth/server.js"]);
+  await rm(entry);
+  try { await symlink(original, entry, "file"); }
+  catch (error) {
+    if (process.platform !== "win32" || !["ENOTSUP", "EPERM", "EACCES"].includes(error.code)) throw error;
+    const externalDirectory = path.join(base, "linked-directory");
+    await mkdir(externalDirectory);
+    await symlink(externalDirectory, entry, "junction");
+  }
+  await assert.rejects(runSetup(options, context), /symbolic link or junction/);
+  await assert.rejects(access(options.configPath), { code: "ENOENT" });
 });

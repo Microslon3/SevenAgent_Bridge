@@ -622,9 +622,18 @@ of the pinned plugin and dependencies for the intended platform.
 A digest calculated from the same unreviewed prefix establishes its
 current bytes and supplies no independent approval.
 
+From a reviewed Bridge checkout, print the digest of the independently reviewed
+prefix without loading its plugin. Keep the approved value with that platform's
+reviewed package and dependency lock.
+
+```powershell
+node --input-type=module -e 'import { inspectV2PluginPackageRoot } from "./lib/v2-plugin-package.js"; console.log((await inspectV2PluginPackageRoot(process.argv[1], "@cortexkit/opencode-antigravity-auth@3.0.19")).treeSha256)' $reviewedPrefix
+```
+
 For an existing V2 Gemini profile, rerun setup in dry-run mode with the
 approved digest and the current package prefix. Setup checks the tree
-before planning activation and preserves the existing login paths.
+before preparing the profile. An applying setup checks the tree again before
+writing the profile. Both use the existing V2 login paths.
 
 **Operations log.** Every error you can hit is written, with credentials already redacted, to `<state-dir>\logs\bridge-YYYY-MM-DD.jsonl` (default state dir `%USERPROFILE%\.codex\codex-opencode-mcp`), one JSON line each with a readable `summary` (at most 400 characters):
 
