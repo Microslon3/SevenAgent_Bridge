@@ -621,9 +621,9 @@ try {
     const checked = preflight({ ...options, dryRun: true }, { commands, run: command => command ? { status: 0, stdout: "1.18.32" } : { status: 127 }, env: process.env, log: () => {} });
     assert.equal(checked.ok, true, "copying original guides does not require all their CLIs installed");
   });
-  await check("all original independent skills install in disposable homes, preserve exact scripts, and never bootstrap services", async () => {
+  await check("all supported independent skills install in disposable homes, preserve exact scripts, and never bootstrap services", async () => {
     const options = packageOptions("independent-all");
-    options.standaloneDelegates = selectStandaloneDelegates("all");
+    options.standaloneDelegates = selectStandaloneDelegates("all", { platform: process.platform });
     const probes = [];
     assert.equal(await runInstall(["--yes", "--client", "both", "--delegates", "opencode,codex", "--standalone-delegates", "all",
       "--host-home", options.hostHome, "--claude-home", options.claudeHome, "--codex-home", options.codexHome,
@@ -658,7 +658,7 @@ try {
   });
   await check("independent dry-run and personal-skill conflicts write no config; failed verification rolls back original relays", async () => {
     const dry = packageOptions("independent-dry-run");
-    dry.standaloneDelegates = selectStandaloneDelegates("all");
+    dry.standaloneDelegates = selectStandaloneDelegates("all", { platform: process.platform });
     dry.dryRun = true;
     assert.equal(await apply(dry), 0);
     assert.equal(existsSync(dry.configPath), false);
@@ -672,7 +672,7 @@ try {
     assert.equal(await readFile(personal, "utf8"), "personal codex skill\n");
     assert.equal(existsSync(conflict.configPath), false);
     const failed = packageOptions("independent-health-failure");
-    failed.standaloneDelegates = selectStandaloneDelegates("all");
+    failed.standaloneDelegates = selectStandaloneDelegates("all", { platform: process.platform });
     await assert.rejects(apply(failed, { healthRun: () => ({ status: 1, stdout: "independent fixture health refused" }) }), /verification failed.*rolled back safely/);
     assert.equal(existsSync(failed.configPath), false);
     assert.equal(existsSync(path.join(failed.hostHome, ".agents", "skills", "codex-delegate", "scripts", "relay.mjs")), false);

@@ -10,6 +10,8 @@
     "skills/bridge-learn/SKILL.md": "f85f9cd66cbedd98101958bb401c5b10cca525fc99581dbf9b0f232eb641b6a0",
     "skills/bridge-orchestrator/SKILL.md": "6d847bc392fca8b668f05f95f1e776e6cb2651b9e9084ce97ef619ac8e7e43d7",
     "skills/bridge-plan/SKILL.md": "e61c0d5a75657718d8cb21af98b8098a25ccc81e710da4ea337f3c85505e90c0",
+    "skills/bridge-standalone-opencode/SKILL.md": "3e91d37e404c7586fe09c74c71b84f712172d12c4cde7cb382149c3c817f1cc9",
+    "skills/bridge-standalone-opencode/scripts/relay.mjs": "aef205192c93970ca8366d57bdd00f5668e37a36c3b486cb59cd4632410950f9",
     "skills/references/contracts.md": "454d5106d13f44190109aa9c53e1cb795522a1b306c8ca250e515a60cb689d06",
     "skills/references/coordination.md": "f46cceb3a899eb059f0c910bd453d025a0540de3a5c47f9e1abd1c8bdaa6cc59",
     "skills/references/diagnostics.md": "b7f877e2446df7b5b060b8b0dc9d225631ba7149baa96bbf844f4d739a428864",

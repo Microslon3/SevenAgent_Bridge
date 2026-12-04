@@ -24,9 +24,20 @@ Select originals using `--standalone-delegates all` or explicit keys; the select
 retains the original scripts, references and helper relationships. `--delegates` selects
 managed Bridge guides and is a separate option.
 
-On Windows, setup refuses any standalone selection that includes the original
-OpenCode relay. That revision launches through a shell. The managed
-Bridge guide is available through the opencode choice of the --delegates option.
+Choose `--standalone-delegates opencode-safe` to install the `bridge-standalone-opencode`
+adapter independently. On Windows, `--standalone-delegates all` includes this adapter
+and the supported originals. Setup refuses an explicit `--standalone-delegates opencode`
+request on Windows because that original revision launches through a shell. On POSIX,
+the `opencode` key still selects the original. The managed Bridge guide is available
+through `--delegates opencode`.
+
+The standalone adapter passes the model, agent and session as individual arguments and
+the briefing on stdin. On Windows it can resolve the native target of an OpenCode npm
+shim or start a configured native executable directly. It uses `plan` by default and
+leaves permission decisions to OpenCode. An operator can select a single key variable
+for the model's provider using `BRIDGE_STANDALONE_OPENCODE_KEY`, such as
+`openai:OPENAI_API_KEY`. The version probe uses system settings only. See
+[the adapter's usage guide](../skills/bridge-standalone-opencode/SKILL.md).
 
 Existing local modifications must be backed up and reviewed before replacing a personal installation. Installation does not
 itself start a provider job, configure accounts, bootstrap a service or authorize commits.
@@ -44,5 +55,5 @@ node bin/skill-package.js --check
 node --test tests/skill-package.test.js
 ```
 
-These checks establish packaging fidelity and integrity, not successful inference or
-provider authentication. Follow each original skill's platform and provider requirements.
+These checks establish packaging fidelity and integrity. Provider authentication and
+inference follow each skill's platform and provider requirements.

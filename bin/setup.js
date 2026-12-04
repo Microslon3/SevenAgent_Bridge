@@ -124,7 +124,7 @@ function parseArguments(argv, env = process.env) {
   options.delegates = options.delegates === "none" ? [] : [...new Set(String(options.delegates || "opencode").split(","))];
   if (options.delegates.some(name => !["opencode", "codex", "pi"].includes(name))) throw new Error("--delegates supports opencode,codex,pi or none only.");
   if (!argv.includes("--delegates")) for (const worker of options.workers) if (!options.delegates.includes(worker)) options.delegates.push(worker);
-  options.standaloneDelegates = selectStandaloneDelegates(options.standaloneDelegates);
+  options.standaloneDelegates = selectStandaloneDelegates(options.standaloneDelegates, { platform: process.platform });
   if (options.standaloneDelegates.length) options.packageSkills = true;
   return options;
 }
@@ -385,7 +385,7 @@ async function verifyProjectSetup(options, { commands, baseEnv, log, healthRun =
 
 async function runSetup(options, dependencies = {}) {
   if (process.platform === "win32" && options.standaloneDelegates?.includes("opencode")) {
-    throw new Error("The original opencode-delegate is unavailable through Bridge setup on Windows because its relay runs through a shell. Select other originals explicitly or use the managed --delegates opencode option.");
+    throw new Error("The original opencode-delegate is unavailable through Bridge setup on Windows because its relay runs through a shell. Select --standalone-delegates opencode-safe or use the managed --delegates opencode option.");
   }
   const log = dependencies.log || ((line) => process.stdout.write(`${line}\n`));
   const projectMode = Boolean(options.projectDir);
@@ -715,7 +715,7 @@ async function runSetup(options, dependencies = {}) {
     const roots = [...(useCodex ? [path.join(options.projectDir || options.hostHome, ".agents", "skills")] : useCursor ? [path.join(options.cursorHome, "skills")] : []), ...(useClaude ? [path.join(options.claudeHome, "skills")] : [])];
     for (const root of roots) for (const [relative, content] of skills) await addFile(path.join(root, relative), content, "skill");
     log(`${projectMode ? "Project" : "Public host"} skills: ${roots.join(", ")}; delegates: ${options.delegates.join(", ") || "none"}. Worker skills remain separate.`);
-    if (options.standaloneDelegates?.length) log(`Independent upstream skills: ${options.standaloneDelegates.join(", ")}. Their relays run outside bridge locks/scope/worktrees/receipts. CLIs/auth, fleet configuration and codex-background bootstrap are NOT installed or run by setup; authorize those separately before use.`);
+    if (options.standaloneDelegates?.length) log(`Independent skills: ${options.standaloneDelegates.join(", ")}. Their relays run outside Bridge locks, scope checks, worktrees and receipts. CLI setup, authentication and background service bootstrap are separate.`);
   }
   if (transactional) {
     const inventory = new Map((previousManifest?.files || []).map(item => [item.file, item]));

@@ -88,6 +88,18 @@ test("independent selection preserves original files, helpers, links and license
   assert.ok(rendered.has("codex-background/scripts/linux-owner.c"));
 });
 
+test("the standalone OpenCode adapter has a separate installation key and source", async () => {
+  assert.deepEqual(selectStandaloneDelegates("opencode-safe"), ["opencode-safe"]);
+  const adapter = await renderSkills({ delegates: [], standaloneDelegates: ["opencode-safe"] });
+  assert.match(adapter.get("bridge-standalone-opencode/SKILL.md"), /name: bridge-standalone-opencode/);
+  assert.equal(adapter.get("bridge-standalone-opencode/scripts/relay.mjs"),
+    await readFile(path.join(ROOT, "skills", "bridge-standalone-opencode", "scripts", "relay.mjs"), "utf8"));
+  assert.ok(!adapter.has("opencode-delegate/SKILL.md"));
+  const linux = selectStandaloneDelegates("all", { platform: "linux" });
+  const windows = selectStandaloneDelegates("all", { platform: "win32" });
+  assert.deepEqual(windows, linux.map(key => key === "opencode" ? "opencode-safe" : key));
+});
+
 test("all original relays have usable help without discovering CLIs, reading auth or configuring services", async () => {
   const scratch = await mkdtemp(path.join(tmpdir(), "delegate-help-"));
   try {
