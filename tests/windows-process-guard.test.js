@@ -147,6 +147,15 @@ test("a closed payload input fails without including the input in diagnostics", 
   }
 });
 
+test("the native timeout still terminates a payload that never consumes its input", { skip: windowsOnly, timeout: 15_000 }, async t => {
+  const harness = launch(t, { stdinText: "x".repeat(MAX_PAYLOAD_STDIN_BYTES),
+    args: ["-e", "setInterval(() => {}, 8000);"], timeoutMs: 1000 });
+  await harness.finished;
+  const exit = harness.events.find(event => event.type === "exit");
+  assert.equal(exit.reason, "timeout");
+  assert.equal(exit.treeTerminationConfirmed, true);
+});
+
 test("the native dispatcher resolves Windows commands in the requested cwd and PATH", { skip: windowsOnly, timeout: 20_000 }, async (t) => {
   const cwd = await mkdtemp(path.join(tmpdir(), "bridge-dispatch-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));

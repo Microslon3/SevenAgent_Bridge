@@ -305,7 +305,7 @@ function runEventEvidenceSelfTests() {
   assert.equal(overriddenMetadata.canEdit, false);
   assert.equal(applyModelOverrideToMetadata(modelMetadata.metadata, null), modelMetadata.metadata);
   assert.equal(applyModelOverrideToMetadata(null, { provider: "x", model: "y", variant: "" }), null);
-  assert.ok(openCodeRunArgs("planner", "probe", overriddenMetadata).join(" ").includes("--model=opencode/gpt-5.3-codex --variant=high"));
+  assert.ok(openCodeRunArgs("planner", overriddenMetadata).join(" ").includes("--model=opencode/gpt-5.3-codex --variant=high"));
   selfTestHooks.selfTestModelOverrideAllowlist = ["opencode/gpt-5.3-codex@high"];
   try {
     const overrideScope = normalizeScopeContract({ agent: "planner", scopeContract: { mode: "read", read: ["src"], modelRequirement: overrideRequirement } });
@@ -1263,7 +1263,7 @@ async function runSelfTests() {
   assert.equal(path.resolve(buildOpenCodeEnv().XDG_CONFIG_HOME), path.dirname(DEFAULT_OPENCODE_CONFIG_DIR));
   assert.equal(path.resolve(buildOpenCodeEnv().XDG_DATA_HOME), path.dirname(DEFAULT_OPENCODE_DATA_DIR));
   assert.equal(path.resolve(buildOpenCodeEnv({ HOME: "isolated-home", USERPROFILE: "isolated-profile" }).HOME), path.resolve("isolated-home"));
-  assert.equal(openCodeRunArgs(MCP_ORCHESTRATOR_AGENT, "probe").includes("--pure"), !CONFIG.allowExternalPlugins);
+  assert.equal(openCodeRunArgs(MCP_ORCHESTRATOR_AGENT).includes("--pure"), !CONFIG.allowExternalPlugins);
   assert.equal(buildValidationEnv().GIT_CONFIG_NOSYSTEM, undefined);
   if (process.platform === "win32") {
     const trustedGitEnvFixture = buildTrustedGitEnv();

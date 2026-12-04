@@ -153,6 +153,15 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: node --test tests/git-control-hardening.test.js bin/daily-doctor.test.js tests/project-setup.test.js tests/scoped-read.test.js tests/provider-route.test.js tests/sanitized-opencode-auth.test.js bin/builder-model-fallback.test.js
 
+      - name: Verify private stdin for worker CLIs
+        if: runner.os == 'Windows' && matrix.node == '22.13.0'
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          node --test tests/opencode-v2.test.js
+          node bin/verify-isolated.js --node tests/review-flex-runners.js
+          node bin/verify-isolated.js --node tests/review-pi-runner.js
+
       - run: npm run test:platform
 
       - name: Verify isolated Windows process inspection

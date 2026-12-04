@@ -289,7 +289,7 @@ try {
       assert.equal(effectiveReadOnlyMetadataError({ ok: true, metadata }, { lockType: "read" }, policy), null);
       const changedModel = normalizeAgentDebugMetadata({ ...debug, model: { ...debug.model, modelID: "unreviewed-model" } }, agent);
       assert.equal(effectiveReadOnlyMetadataError({ ok: true, metadata: changedModel }, { lockType: "read" }, policy).errorType, "agent_metadata_changed");
-      const args = openCodeRunArgs(agent, "fixture; do not run", metadata);
+      const args = openCodeRunArgs(agent, metadata);
       assert.ok(args.includes("--pure"));
       assert.ok(args.includes("--model=opencode/muse-spark-1.3-contributor-free"));
       assert.ok(args.includes("--variant=high"));
@@ -300,7 +300,7 @@ try {
       assert.equal(overridden.profileProvider, profile.provider);
       assert.equal(overridden.profileModel, profile.model);
       assert.equal(overridden.canEdit, false);
-      assert.ok(openCodeRunArgs(agent, "fixture; do not run", overridden).includes("--model=google/antigravity-gemini-3.8-flash"));
+      assert.ok(openCodeRunArgs(agent, overridden).includes("--model=google/antigravity-gemini-3.8-flash"));
     }
   });
 

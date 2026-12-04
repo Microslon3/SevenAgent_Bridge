@@ -48,7 +48,7 @@ for (const [home, id] of [[openCodeDataA, "a"], [openCodeDataB, "b"]]) {
 const writeControl = (value) => writeFileSync(controlFile, JSON.stringify(value), "utf8");
 writeControl({});
 
-// One fake per runner. It never reads anything but the control file and never calls a network.
+// One fake per runner. Both use local fixtures and never call a network.
 const fakeSource = (runner) => `
 const fs = require("fs");
 const path = require("path");
@@ -57,15 +57,18 @@ const runner = ${JSON.stringify(runner)};
 const control = JSON.parse(fs.readFileSync(${JSON.stringify(controlFile)}, "utf8"));
 const args = process.argv.slice(2);
 if (args[0] === "--version") {
-  process.stdout.write(runner === "codex" ? (control.codexVersion || "codex-cli 0.159.3") + "\\n" : "1.2.14\\n");
+  process.stdout.write(runner === "codex" ? (control.codexVersion || "codex-cli 0.159.3") + "\\n" : (control.agyVersion || "1.2.14") + "\\n");
   process.exit(0);
 }
 const pick = (...names) => Object.fromEntries(names.map((name) => [name, process.env[name] === undefined ? null : process.env[name]]));
-const contextArg = args.find(arg => arg.includes("skill inventory in this UTF-8 file:")) || "";
+const input = (runner === "codex" && args.at(-1) === "-") || (runner === "agy" && args.includes("--input-format"))
+  ? fs.readFileSync(0, "utf8") : "";
+const stdinText = runner === "agy" && input ? JSON.parse(input).message.content : input;
+const contextArg = stdinText || args.find(arg => arg.includes("skill inventory in this UTF-8 file:")) || "";
 const contextMatch = contextArg.match(/UTF-8 file: ("(?:[^"\\\\]|\\\\.)*")/);
 const workerContext = contextMatch ? fs.readFileSync(JSON.parse(contextMatch[1]), "utf8") : "";
 fs.writeFileSync(path.join(${JSON.stringify(recordDir)}, runner + "-" + Date.now() + "-" + process.pid + ".json"), JSON.stringify({
-  args, cwd: process.cwd(), workerContext,
+  args, stdinText, cwd: process.cwd(), workerContext,
   codexProfile: runner === "codex" ? args[args.indexOf("--profile") + 1] : "",
   codexProfileExists: runner === "codex" && args.includes("--profile") ? fs.existsSync(path.join(process.env.CODEX_HOME, args[args.indexOf("--profile") + 1] + ".config.toml")) : false,
   workerProfileConfig: runner === "codex" && args.includes("--profile") ? fs.readFileSync(path.join(process.env.CODEX_HOME, args[args.indexOf("--profile") + 1] + ".config.toml"), "utf8") : "",
@@ -153,6 +156,9 @@ function installFake(runner) {
 const fakeCodex = installFake("codex");
 const fakeAgy = installFake("agy");
 const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+const modernAgySource = readFileSync(fakeAgy.script, "utf8");
+const legacyAgySource = modernAgySource + "\n// Separate version-probe identity for the legacy AGY fixture.\n";
+const legacyAgyHash = createHash("sha256").update(legacyAgySource, "utf8").digest("hex");
 
 process.env.CODEX_OPENCODE_WORKTREE_MODE = "write";
 process.env.CODEX_OPENCODE_SOURCE_DIRT_POLICY = "unrelated_ok";
@@ -163,7 +169,7 @@ process.env.CODEX_OPENCODE_EXTERNAL_RUNNERS = "codex,agy";
 process.env.CODEX_OPENCODE_MODEL_ALLOWLIST = "codex/gpt-test@high,codex/gpt-read,agy/default,agy/claude-test@high";
 process.env.CODEX_OPENCODE_CODEX_EXECUTABLE = fakeCodex.executable;
 process.env.CODEX_OPENCODE_AGY_EXECUTABLE = fakeAgy.executable;
-process.env.CODEX_OPENCODE_RUNNER_SHA256 = `agy=${sha256(fakeAgy.script)}`;
+process.env.CODEX_OPENCODE_RUNNER_SHA256 = `agy=${sha256(fakeAgy.script)},agy=${legacyAgyHash}`;
 process.env.CODEX_OPENCODE_PROVIDER_LIMITS = "codex=3,agy=2";
 process.env.CODEX_OPENCODE_QUOTA_GROUPS = "chatgpt:codex,openai";
 // The idle watchdog is short: agy must still run until its job timeout.
@@ -379,7 +385,7 @@ test("Q-012: a model requirement selects a runner only when enabled and allowlis
 
 test("Q-012: argv: fixed flags, the variant and the read-only sandbox; env keeps the real profile and strips secrets", () => {
   const codex = runners.buildCodexArgs({ model: "gpt-test", variant: "high", cwd: "W", lastMessagePath: "L", prompt: "P", profileId: "bridge-test", windowsSandbox: "" });
-  assert.deepEqual(codex, ["exec", "--json", "--ephemeral", "--profile", "bridge-test", "-s", "workspace-write", "-C", "W", "-m", "gpt-test", "-c", "model_reasoning_effort=high", "-o", "L", "--", "P"]);
+  assert.deepEqual(codex, ["exec", "--json", "--ephemeral", "--profile", "bridge-test", "-s", "workspace-write", "-C", "W", "-m", "gpt-test", "-c", "model_reasoning_effort=high", "-o", "L", "--", "-"]);
   // Without a Windows sandbox codex refuses every write; the worker profile must retain the host's compatible sandbox config.
   const winArgs = runners.buildCodexArgs({ model: "m", cwd: "W", lastMessagePath: "L", prompt: "P", windowsSandbox: "elevated" });
   assert.deepEqual(winArgs.slice(winArgs.indexOf("-c"), winArgs.indexOf("-c") + 2), ["-c", "windows.sandbox=elevated"]);
@@ -388,8 +394,12 @@ test("Q-012: argv: fixed flags, the variant and the read-only sandbox; env keeps
   assert.equal(runners.defaultCodexWindowsSandbox({}, "linux"), "");
   const readOnlyCodex = runners.buildCodexArgs({ model: "m", readOnly: true, cwd: "W", lastMessagePath: "L", prompt: "P", profileId: "bridge-read" });
   assert.equal(readOnlyCodex[readOnlyCodex.indexOf("-s") + 1], "read-only");
-  const agy = runners.buildAgyArgs({ model: "claude-test", variant: "high", timeoutMs: 600_000, logPath: "G", prompt: "P" });
+  const agy = runners.buildAgyArgs({ model: "claude-test", variant: "high", timeoutMs: 600_000, logPath: "G", prompt: "P", legacyPromptArgv: true });
   assert.deepEqual(agy, ["-p", "P", "--dangerously-skip-permissions", "--sandbox", "--output-format", "stream-json", "--print-timeout", "540s", "--log-file", "G", "--model", "claude-test", "--effort", "high"]);
+  const agyStdin = runners.buildAgyArgs({ model: "claude-test", timeoutMs: 600_000, logPath: "G", prompt: "not an argument" });
+  assert.deepEqual(agyStdin.slice(0, 2), ["--input-format", "stream-json"]);
+  assert.ok(!agyStdin.includes("not an argument"));
+  assert.equal(runners.runnerFlagsError("agy", agyStdin), "");
   assert.equal(runners.buildAgyArgs({ model: "default", timeoutMs: 10_000, logPath: "G", prompt: "P" }).includes("--model"), false, "agy/default passes no --model");
   const agyApiKey = runners.buildAgyArgs({ model: "default", timeoutMs: 10_000, logPath: "G", prompt: "P", geminiApiKeyProfile: true });
   assert.deepEqual(agyApiKey.slice(4, 6), ["--settings", JSON.stringify({ modelProvider: "gemini" })]);
@@ -458,7 +468,8 @@ test("Q-012: a codex writer completes in its worktree with changed files, usage 
   assert.equal(record.args[record.args.indexOf("-c") + 1], "model_reasoning_effort=high");
   assert.equal(nodePath.resolve(record.args[record.args.indexOf("-C") + 1]).toLowerCase(), nodePath.resolve(record.cwd).toLowerCase());
   assert.ok(!nodePath.resolve(record.args[record.args.indexOf("-o") + 1]).toLowerCase().startsWith(nodePath.resolve(record.cwd).toLowerCase()), "the sidecar is outside the worktree");
-  assert.match(record.args.at(-1), /Do not commit/);
+  assert.equal(record.args.at(-1), "-");
+  assert.match(record.stdinText, /Do not commit/);
   assert.match(record.workerContext, /Primary fixture workflow instructions/);
   assert.equal(record.env.CODEX_HOME, codexHome);
   assert.equal(record.env.FLEX_RUNNER_API_TOKEN, null);
@@ -509,7 +520,7 @@ test("Codex profiles: overlapping parallel children each receive their own home"
   assert.match(text, /Codex profile: a/);
   assert.match(text, /Codex profile: b/);
   for (const [id, home] of [["a", profileA], ["b", profileB]]) {
-    const record = records("codex").find((item) => item.args.at(-1).includes(`for profile ${id}.`));
+    const record = records("codex").find((item) => item.stdinText.includes(`for profile ${id}.`));
     assert.equal(record?.env.CODEX_HOME, home);
     assert.match(record?.codexProfile || "", /^bridge-[a-f0-9]{20}$/);
     assert.equal(record?.codexProfileExists, true);
@@ -545,9 +556,13 @@ test("Antigravity runner profiles select separate API keys, quota slots and dura
   const receipt = textOf(await callTool("enqueue_opencode_job", job));
   const jobId = /^Job ID: (\S+)$/m.exec(receipt)?.[1];
   assert.ok(jobId, receipt);
-  assert.ok(await fixture.waitFor(async () => fixture.terminal((await fixture.durable(jobId))?.status), 20000));
+  assert.ok(await fixture.waitFor(async () => fixture.terminal((await fixture.durable(jobId))?.status), 45000),
+    `Antigravity fixture did not finish: ${(await fixture.durable(jobId))?.status || "missing"}`);
   const record = records("agy")[0];
   assert.match(record.workerContext, /AGY fixture workflow instructions/);
+  assert.deepEqual(record.args.slice(0, 2), ["--input-format", "stream-json"]);
+  assert.match(record.stdinText, /Do not commit/);
+  assert.ok(!record.args.includes("-p"));
   assert.equal(record.env.GEMINI_API_KEY, "fixture-agy-secondary-secret");
   assert.equal(record.args[record.args.indexOf("--settings") + 1], JSON.stringify({ modelProvider: "gemini" }));
   assert.equal(record.env.CODEX_OPENCODE_AGY_PROFILES, undefined);
@@ -560,6 +575,41 @@ test("Antigravity runner profiles select separate API keys, quota slots and dura
   const status = JSON.parse(textOf(await callTool("get_opencode_job", { jobId, cwd: repo })));
   assert.equal(status.runnerProfile, "agySecondary");
   assert.doesNotMatch(JSON.stringify(status), /fixture-agy-(?:primary|secondary)-secret/);
+});
+
+test("an older Antigravity needs an explicit operator opt-in for legacy prompt arguments", async () => {
+  const flag = "CODEX_OPENCODE_ALLOW_PROMPT_ARGV";
+  const previous = process.env[flag];
+  const marker = "PRIVATE_WORKER_PROMPT_FIXTURE_3561";
+  writeFileSync(fakeAgy.script, legacyAgySource, "utf8");
+  try {
+    delete process.env[flag];
+    delete process.env.CODEX_OPENCODE_OPS_LOG;
+    clearRecords();
+    writeControl({ agyVersion: "1.1.14" });
+    const job = runnerWriteJob(requirement("agy", "default"), "src/a.txt", { task: `-${marker}\nКириллица` });
+    const refused = await run(job);
+    assert.equal(errorTypeOf(refused), "private_prompt_transport_unavailable", refused);
+    assert.equal(records("agy").length, 0);
+    process.env[flag] = "agy";
+    const compatibility = await run(job);
+    assert.equal(errorTypeOf(compatibility), "none", compatibility);
+    const [record] = records("agy");
+    assert.equal(record.args[0], "-p");
+    assert.match(record.args[1], /Do not commit/);
+    assert.ok(record.args[1].includes(marker));
+    assert.equal(record.stdinText, "");
+    const opsPath = nodePath.join(fixture.stateDir, "logs");
+    const ops = readdirSync(opsPath).filter(name => /^bridge-.*\.jsonl$/.test(name))
+      .map(name => readFileSync(nodePath.join(opsPath, name), "utf8")).join("\n");
+    assert.match(ops, /"event":"prompt\.argv_compatibility"/);
+    assert.ok(!`${refused}\n${compatibility}\n${ops}`.includes(marker));
+  } finally {
+    writeFileSync(fakeAgy.script, modernAgySource, "utf8");
+    process.env.CODEX_OPENCODE_OPS_LOG = "off";
+    if (previous === undefined) delete process.env[flag];
+    else process.env[flag] = previous;
+  }
 });
 
 test("Antigravity profiles reject disabled, unknown, missing-key and wrong-runner selections before spawn", async () => {
