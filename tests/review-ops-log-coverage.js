@@ -278,6 +278,9 @@ test("B-058 a failing bin/ command records cli.<script>.failed with its exit cod
   const noTools = { ...env };
   for (const key of pathKeys) delete noTools[key];
   noTools.PATH = emptyPath;
+  // Git is resolved from trusted installation paths, independently of PATH.
+  // An explicit missing executable makes the failure deterministic on every host.
+  noTools.CODEX_OPENCODE_GIT_EXECUTABLE = path.join(emptyPath, process.platform === "win32" ? "git.exe" : "git");
   const preflight = spawnSync(process.execPath, [path.join(ROOT, "bin", "setup.js"), "--yes", "--codex-home", path.join(scratch, "cli", "setup-codex"),
     "--state-dir", setupState, "--claude-config", path.join(scratch, "cli", "claude.json")], { cwd: ROOT, env: noTools, encoding: "utf8", windowsHide: true, timeout: 120_000 });
   assert.equal(preflight.status, 1, preflight.stderr);

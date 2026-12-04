@@ -9,7 +9,7 @@ import { parse, stringify } from "smol-toml";
 import { runInstall } from "../bin/install.js";
 import { hashContent } from "../bin/skill-package.js";
 import { getTrustedGitExecutable } from "../lib/git-executable.js";
-import { assertConfiguredProjectState } from "../lib/state/project-paths.js";
+import { assertConfiguredProjectState, checkPrivateProjectDirectory } from "../lib/state/project-paths.js";
 import { createStateCrypto } from "../lib/state/crypto.js";
 import * as setupModule from "../bin/setup.js";
 
@@ -37,6 +37,17 @@ test("project state is scoped to the absolute checkout in a private user directo
     await assertConfiguredProjectState(configured);
     await assert.rejects(assertConfiguredProjectState({ ...configured, CODEX_OPENCODE_STATE_DIR: checkout }), /unexpected private state/);
   }
+});
+
+test("private state can be reserved exclusively and remains readable to the current user", async (t) => {
+  const { root } = await fixture(t);
+  const target = path.join(root, "private-reservation");
+  assert.equal(await checkPrivateProjectDirectory(target), false);
+  assert.equal(await checkPrivateProjectDirectory(target, true, { exclusive: true }), true);
+  await writeFile(path.join(target, "sentinel"), "fixture");
+  await assert.rejects(checkPrivateProjectDirectory(target, true, { exclusive: true }), { code: "EEXIST" });
+  assert.equal(await checkPrivateProjectDirectory(target), true);
+  assert.equal(await readFile(path.join(target, "sentinel"), "utf8"), "fixture");
 });
 
 test("project setup refuses an external state root that links back inside the checkout", async (t) => {

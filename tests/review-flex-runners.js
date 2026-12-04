@@ -255,7 +255,7 @@ const records = (runner) => readdirSync(recordDir).filter((name) => name.startsW
 const clearRecords = () => { for (const name of readdirSync(recordDir)) rmSync(nodePath.join(recordDir, name), { force: true }); };
 const requirement = (provider, model, variant) => ({ provider, model, ...(variant ? { variant } : {}) });
 const runnerWriteJob = (modelRequirement, file = "src/a.txt", extra = {}) => writeJob(file, { scopeContract: { ...writeScope(file), modelRequirement }, ...extra });
-const runnerReadJob = (modelRequirement, extra = {}) => readJob({ scopeContract: { mode: "read", read: ["src/a.txt"], modelRequirement }, ...extra });
+const runnerReadJob = (modelRequirement, extra = {}) => readJob({ scopeContract: { mode: "read", modelRequirement }, ...extra });
 const run = async (job) => textOf(await callTool("run_opencode_agent", { ...job, detail: true }));
 const errorTypeOf = (text) => /^Status: \S+; error type: (\S+)/m.exec(text)?.[1] || /^Error type: (\S+)/m.exec(text)?.[1] || /^errorType: (\S+)/m.exec(text)?.[1] || "";
 const cooldownKeys = async () => new Set(((await providerCapacitySnapshot()).cooldowns || []).map((item) => item.providerKey));
@@ -484,6 +484,17 @@ test("Q-012: a codex reader runs in the checkout with the read-only sandbox", as
   assert.equal(record.env.CODEX_HOME, codexHome);
   assert.equal(record.args.some((arg) => arg.startsWith("model_reasoning_effort=")), false, "no variant, no effort override");
   assert.equal(nodePath.resolve(record.cwd).toLowerCase(), nodePath.resolve(repo).toLowerCase());
+});
+
+test("an external reader with scope.read is rejected before the external CLI starts", async () => {
+  clearRecords();
+  writeControl({});
+  const modelRequirement = requirement("codex", "gpt-read");
+  const text = await run(runnerReadJob(modelRequirement, {
+    scopeContract: { mode: "read", read: ["src/a.txt"], modelRequirement },
+  }));
+  assert.equal(errorTypeOf(text), "scope_read_runner_unsupported", text);
+  assert.equal(records("codex").length, 0);
 });
 
 test("Codex profiles: overlapping parallel children each receive their own home", async () => {

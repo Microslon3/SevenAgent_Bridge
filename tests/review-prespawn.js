@@ -11,6 +11,7 @@ import path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { createStateDatabase } from "../lib/state/database.js";
+import { getTrustedGitExecutable } from "../lib/git-executable.js";
 import { createStateSchema } from "../lib/state/schema.js";
 import { createAttestationCacheRuntime } from "../lib/attestation-cache.js";
 import { createExecuteJobRuntime } from "../lib/execute-job.js";
@@ -23,7 +24,7 @@ process.env.CODEX_OPENCODE_WORKTREE_MODE = "write";
 const starts = [];
 const originalExecFile = cp.execFile;
 cp.execFile = function (command, args, ...rest) {
-  if (command === "git") starts.push(args);
+  if (command === getTrustedGitExecutable()) starts.push(args);
   return originalExecFile.call(this, command, args, ...rest);
 };
 cp.execFile[Symbol.for("nodejs.util.promisify.custom")] = (command, args, options) => new Promise((resolve, reject) => {

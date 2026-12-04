@@ -73,10 +73,16 @@ test("consistent pins and a matching Claude Code entry are healthy", async () =>
 test("the manual doctor includes untracked files even if local Git configuration hides them", (t) => {
   const f = fixture();
   t.after(f.cleanup);
-  assert.equal(f.git("config", "status.showUntrackedFiles", "no").status, 0);
-  writeFileSync(path.join(f.tree, "untracked.txt"), "untracked\n");
   const doctor = (options) => spawnSync(process.execPath, ["bin/daily-doctor.js", "--cwd", f.tree,
     "--config", f.configPath, "--claude-config", f.claudeConfigPath, ...options], { encoding: "utf8", timeout: 30_000 });
+  const cleanText = doctor([]);
+  assert.equal(cleanText.status, 0, cleanText.stderr);
+  assert.match(cleanText.stdout, /^Git: clean/mi);
+  const cleanJson = doctor(["--json"]);
+  assert.equal(cleanJson.status, 0, cleanJson.stderr);
+  assert.equal(JSON.parse(cleanJson.stdout).git.clean, true);
+  assert.equal(f.git("config", "status.showUntrackedFiles", "no").status, 0);
+  writeFileSync(path.join(f.tree, "untracked.txt"), "untracked\n");
   const text = doctor([]);
   assert.equal(text.status, 0, text.stderr);
   assert.match(text.stdout, /^Git: dirty \(1 entries\)$/m);
