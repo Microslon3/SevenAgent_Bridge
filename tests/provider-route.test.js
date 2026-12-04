@@ -177,6 +177,75 @@ test("the sanitized V1 route remains pinned even when more routes are approved",
   assert.equal((await run()).errorType, "provider_route_model_rejected");
 });
 
+test("writer fallback requires operator approval and reattests its own origin before dispatch", async t => {
+  const key = "CODEX_OPENCODE_PROVIDER_ROUTES";
+  const original = process.env[key];
+  const fallbackKey = "CODEX_OPENCODE_BUILDER_MODEL_FALLBACK";
+  const originalFallback = process.env[fallbackKey];
+  t.after(() => {
+    if (original === undefined) delete process.env[key];
+    else process.env[key] = original;
+    if (originalFallback === undefined) delete process.env[fallbackKey];
+    else process.env[fallbackKey] = originalFallback;
+  });
+  process.env[fallbackKey] = "true";
+  const primary = { ...approved, provider: "opencode", model: "muse-spark-1.3-contributor-free" };
+  const secondary = { ...approved, provider: "google", model: "antigravity-gemini-3.8-flash", origin: "https://fallback.example" };
+  const metadata = { provider: primary.provider, model: primary.model, variant: "high", canEdit: true, protectedEditsDenied: true };
+  const checked = [], leases = [];
+  let substitute = false;
+  const runtime = createOpenCodeRunRuntime({ CONFIG: { openCodeCliMajor: "1" }, nowMs: Date.now,
+    timeoutForAgent: () => 1000, isManagedWriter: () => true,
+    allowlistedModelOverride: requirement => requirement?.provider === secondary.provider ? requirement : null,
+    applyModelOverrideToMetadata: (value, override) => override ? { ...value, ...override } : value,
+    commandShape: () => "opencode", openCodeRunArgs: () => [], openCodeCommandLineLengthError: () => "",
+    createAttestedOpenCodeRuntime: async ({ routes, metadata, modelRequirement }) => {
+      const current = routes.find(route => route.provider === metadata.provider);
+      checked.push(current.origin);
+      const effectiveOrigin = substitute && metadata.provider === secondary.provider ? "https://unapproved.example" : current.origin;
+      attestProviderRoute(routes, metadata, modelRequirement, { provider: { [metadata.provider]: {
+        npm: ROUTE_ADAPTER, options: { baseURL: effectiveOrigin }, models: { [metadata.model]: { name: metadata.model } },
+      } } });
+      return { root: "runtime", attestProvider: async () => true, attest: async () => true,
+        routeGateway: { evidence: () => ({}), close: async () => {} } };
+    },
+    wipeIsolatedOpenCodeRuntime: async () => ({ ok: true }),
+    providerSlotWaitStorage: { getStore: () => null }, providerKeyForMetadata: value => value.provider,
+    modelPauseKeyForMetadata: () => "", logEvent: () => {},
+    acquireProviderLease: async ({ providerKey }) => {
+      leases.push(providerKey);
+      return { ok: false, errorType: "provider_paused", cooldownUntil: new Date(Date.now() + 60000).toISOString() };
+    },
+    runSpawnCommand: () => assert.fail("a paused or substituted provider must not receive payload"),
+  });
+  const checkout = process.cwd();
+  const worktree = path.resolve(checkout, "..", "fixture-worktree");
+  const run = (routes, scopeContract = {}) => {
+    process.env[key] = JSON.stringify(routes);
+    checked.length = 0;
+    leases.length = 0;
+    return runtime.runOpenCodeWithPolicy("builder", "fixture", worktree, false,
+      { lockType: "write", allowedEdits: ["src/allowed.txt"], scopeContract }, 1000,
+      { agentMetadata: { ok: true, metadata }, targetCwd: checkout, writerWorktree: worktree });
+  };
+  assert.equal((await run([primary, secondary])).errorType, "provider_route_ambiguous");
+  assert.deepEqual(checked, []);
+  assert.equal((await run([primary])).modelFallbackAttempted, undefined);
+  assert.deepEqual(checked, [primary.origin]);
+
+  const approvedFallback = { ...secondary, automaticFallback: true };
+  assert.equal((await run([primary, approvedFallback])).modelFallbackAttempted, true);
+  assert.deepEqual(checked, [primary.origin, secondary.origin]);
+  assert.deepEqual(leases, [primary.provider, secondary.provider]);
+  assert.equal((await run([primary, approvedFallback], { modelRequirement: metadata })).modelFallbackAttempted, undefined);
+  assert.deepEqual(checked, [primary.origin]);
+
+  substitute = true;
+  assert.equal((await run([primary, approvedFallback])).errorType, "provider_route_origin_rejected");
+  assert.deepEqual(checked, [primary.origin, secondary.origin]);
+  assert.deepEqual(leases, [primary.provider]);
+});
+
 test("repository reader retries reattest the original provider route and close each gateway", async t => {
   const key = "CODEX_OPENCODE_PROVIDER_ROUTES";
   const original = process.env[key];
@@ -341,4 +410,6 @@ test("queued jobs refuse a missing or changed worker route policy", () => {
   assert.equal(bindProviderRoutePolicy(JSON.stringify([{ ...approved, model: "another" }, approved]), pin), pin);
   assert.throws(() => bindProviderRoutePolicy(undefined, pin), { errorType: "provider_route_policy_changed" });
   assert.throws(() => bindProviderRoutePolicy(JSON.stringify([approved]), pin), { errorType: "provider_route_policy_changed" });
+  assert.throws(() => bindProviderRoutePolicy(JSON.stringify([approved, { ...approved, model: "another", automaticFallback: true }]), pin),
+    { errorType: "provider_route_policy_changed" });
 });

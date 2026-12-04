@@ -221,9 +221,9 @@ the Chat Completions API prefix. Embedded URL credentials, query strings and
 fragments are refused. Set `apiKeyEnv` only when the upstream endpoint needs a
 bearer credential. The variable is read by Bridge after route approval. The
 worker receives a temporary credential for the local Bridge gateway. Select
-`scopeContract.modelRequirement` explicitly when more than one route is approved.
-With a single route, omitting the selection uses the configured role model if
-it matches that route. A dry run checks model selection. A live run also checks
+`scopeContract.modelRequirement` explicitly when more than one primary route is
+approved. With a single primary route, omitting the selection uses the configured
+role model if it matches that route. A dry run checks model selection. A live run also checks
 the effective upstream address and verifies that the worker's effective
 configuration uses the local gateway before submitting the task.
 
@@ -254,7 +254,12 @@ address. The gateway uses only the credential selected by that route.
 
 Other execution routes refuse payload dispatch while the policy is set. Retries
 reuse the job's approved route policy and check the effective configuration again.
-Automatic model fallback is disabled in this mode.
+To allow the existing automatic role fallback, mark its exact route with
+`"automaticFallback": true` and include the fallback model in
+`CODEX_OPENCODE_MODEL_ALLOWLIST`. An automatic fallback checks its own effective
+HTTPS address and worker configuration before dispatch. Routes marked for
+automatic fallback do not count as primary routes, and an explicit job model
+pin keeps that model for the entire job.
 The queue binds new jobs to the policy at submission and requires the same policy
 on the executing worker.
 `CODEX_OPENCODE_MODEL_ALLOWLIST` continues to authorize model overrides and is
