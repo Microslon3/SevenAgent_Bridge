@@ -159,6 +159,7 @@ jobs:
           BRIDGE_BENCH_TEST_REPORT: .test-logs/bridge-benchmark.json
         run: node --test tests/bridge-benchmark.test.js
       - name: Verify warmed SQLite queue queries under writer contention
+        shell: bash
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
