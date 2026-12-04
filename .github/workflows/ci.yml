@@ -115,6 +115,58 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run test:rust:windows-guard
 
+  bridge-benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.89.0
+      CARGO_TARGET_DIR: target/bridge-benchmark
+      TEMP: ${{ runner.temp }}
+      TMP: ${{ runner.temp }}
+      TMPDIR: ${{ runner.temp }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.13.0
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: rustup toolchain install 1.89.0 --profile minimal
+      - run: cargo build --release --locked --manifest-path native/bridge-core/Cargo.toml
+      - run: cargo build --release --locked --manifest-path native/windows-process-guard/Cargo.toml
+        if: runner.os == 'Windows'
+      - name: Run matching Node.js and Rust benchmark scenarios
+        shell: bash
+        run: |
+          mkdir -p .test-logs
+          suffix=""
+          guard=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            suffix=".exe"
+            guard=(--windows-guard "$CARGO_TARGET_DIR/release/bridge-windows-process-guard.exe")
+          fi
+          node bin/bridge-benchmark.js --mode both --rust-core "$CARGO_TARGET_DIR/release/bridge-core$suffix" "${guard[@]}" \
+            --cold 3 --warmup 1 --samples 2 --history 1000 --events 600 --out .test-logs/bridge-benchmark.json
+      - name: Verify the benchmark report and fixture decisions
+        env:
+          BRIDGE_BENCH_TEST_REPORT: .test-logs/bridge-benchmark.json
+        run: node --test tests/bridge-benchmark.test.js
+      - name: Publish benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bridge-benchmark-${{ matrix.os }}
+          path: .test-logs/bridge-benchmark.json
+          if-no-files-found: error
+          retention-days: 14
+          include-hidden-files: true
+
   test:
     strategy:
       fail-fast: false
