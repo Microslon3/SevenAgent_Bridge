@@ -28,7 +28,7 @@ import { isGitExecutable } from "./lib/git-executable.js";
 import { checkPrivateProjectDirectory } from "./lib/state/project-paths.js";
 import { runTrustedGit } from "./lib/git-control.js";
 import { SCOPED_OPENCODE_VERSION, projectReadScope, scopedReadPolicy, verifyScopedReader } from "./lib/scoped-read.js";
-import { ROUTE_PROVIDER_ID, attestProviderRoute, bindProviderRoutePolicy, startProviderRouteGateway } from "./lib/provider-route.js";
+import { ROUTE_PROVIDER_ID, attestProviderRoute, bindProviderRoutePolicy, startProviderRouteGateway, verifyProviderRouteWorkerConfig } from "./lib/provider-route.js";
 import { binaryTextFilesInPatch, patchFileEntries, diffStatFromPatch, createNativeGitPatchInspector } from "./lib/git-patch.js";
 import { createNativeCoreRunner } from "./lib/native-core.js";
 import { createBridgeConfig } from "./lib/config.js";
@@ -2203,7 +2203,6 @@ async function createScopedReadRuntime({ cwd, agent, metadata, readScope, routes
     let workerProvider = provider;
     if (route) {
       runtime.routeGateway = await startProviderRouteGateway(route);
-      logEvent("info", "provider.route_attested", runtime.routeGateway.evidence());
       env.OPENCODE_DISABLE_DEFAULT_PLUGINS = "true";
       for (const key of Object.keys(env)) {
         if (/^(?:http|https|all|no)_proxy$/i.test(key)) delete env[key];
@@ -2243,6 +2242,12 @@ async function createScopedReadRuntime({ cwd, agent, metadata, readScope, routes
     });
     runtime.env = env;
     runtime.workspace = workspace;
+    if (route) runtime.attestProvider = async () => {
+      const probe = await safeOpenCodeCommand(["debug", "config"], workspace, timeout, { forcePure: true, runtimeContext: runtime });
+      if (probe.exitCode !== 0) return false;
+      try { return verifyProviderRouteWorkerConfig(JSON.parse(probe.stdout), route, runtime.routeGateway); }
+      catch { return false; }
+    };
     runtime.attest = async () => {
       const probe = await safeOpenCodeCommand(["debug", "agent", agent], workspace, timeout, { forcePure: true, runtimeContext: runtime });
       if (probe.exitCode !== 0) return false;

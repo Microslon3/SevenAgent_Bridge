@@ -222,6 +222,10 @@ fragments are refused. Set `apiKeyEnv` only when the upstream endpoint needs a
 bearer credential. The variable is read by Bridge after route approval. The
 worker receives a temporary credential for the local Bridge gateway. Select
 `scopeContract.modelRequirement` explicitly when more than one route is approved.
+With a single route, omitting the selection uses the configured role model if
+it matches that route. A dry run checks model selection. A live run also checks
+the effective upstream address and verifies that the worker's effective
+configuration uses the local gateway before submitting the task.
 
 The gateway verifies the model in the request body and uses TLS certificate and
 hostname verification. It stops on every HTTP redirect, including same-origin
@@ -230,7 +234,8 @@ recording credentials, request bodies, URL paths or redirect destinations.
 
 This mode currently serves OpenCode 1.18.32 read jobs with concrete `scope.read`
 files, including queued jobs. Other execution routes refuse payload dispatch
-while the policy is set. Each queued attempt is subject to the same checks.
+while the policy is set. Retries reuse the job's approved route policy and check
+the effective configuration again. Automatic model fallback is disabled in this mode.
 The queue binds new jobs to the policy at submission and requires the same policy
 on the executing worker.
 `CODEX_OPENCODE_MODEL_ALLOWLIST` continues to authorize model overrides and is

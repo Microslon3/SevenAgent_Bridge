@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { Readable, Writable } from "node:stream";
 import { test } from "node:test";
-import { ROUTE_ADAPTER, attestProviderRoute, bindProviderRoutePolicy, parseProviderRoutes, startProviderRouteGateway } from "../lib/provider-route.js";
+import { createOpenCodeRunRuntime } from "../lib/opencode-run.js";
+import { ROUTE_ADAPTER, ROUTE_PROVIDER_ID, attestProviderRoute, bindProviderRoutePolicy, parseProviderRoutes, startProviderRouteGateway, verifyProviderRouteWorkerConfig } from "../lib/provider-route.js";
 
 const approved = { provider: "demo", model: "review", adapter: ROUTE_ADAPTER, origin: "https://provider.example" };
 const config = {
@@ -35,6 +37,49 @@ test("effective runner selection rejects a wrong model and requires explicit sel
   const multiple = asPolicy(approved, { ...approved, model: "other" });
   assert.throws(() => attestProviderRoute(multiple, approved, null, config), { errorType: "provider_route_ambiguous" });
   assert.equal(attestProviderRoute(multiple, approved, approved, config).model, "review");
+});
+
+test("dry runs enforce the selected route without requesting provider capacity", async () => {
+  const runtime = createOpenCodeRunRuntime({ CONFIG: { openCodeCliMajor: "1" }, nowMs: Date.now,
+    readAgentDebugMetadata: async () => ({ ok: true, metadata: { provider: "demo", model: "review", variant: "low" } }),
+    allowlistedModelOverride: () => null, applyModelOverrideToMetadata: metadata => metadata,
+    commandShape: () => "opencode", emptyOpenCodeUsage: () => ({}),
+    acquireProviderLease: () => assert.fail("a dry run must not acquire a provider slot"),
+    runSpawnCommand: () => assert.fail("a dry run must not start a worker"),
+  });
+  const preflight = (routes, modelRequirement = null) => runtime.runOpenCode("explore", "fixture task", process.cwd(), true, 1000, {
+    forcePure: true, readScope: { files: ["allowed.txt"] },
+    providerRoutePolicy: JSON.stringify(routes), metadataPolicyOptions: { modelRequirement },
+  });
+  assert.equal((await preflight([approved])).exitCode, 0);
+  assert.equal((await preflight([approved], { provider: "demo", model: "review", variant: "low" })).exitCode, 0);
+  assert.equal((await preflight([approved], { provider: "demo", model: "wrong" })).errorType, "provider_route_model_rejected");
+  assert.equal((await preflight([approved], { provider: "demo", model: "review", variant: "high" })).errorType, "provider_route_model_rejected");
+  assert.equal((await preflight([approved, { ...approved, model: "other" }])).errorType, "provider_route_ambiguous");
+});
+
+test("scoped jobs keep their admission policy and refuse unattested delegation", async t => {
+  const key = "CODEX_OPENCODE_PROVIDER_ROUTES";
+  const original = process.env[key];
+  t.after(() => {
+    if (original === undefined) delete process.env[key];
+    else process.env[key] = original;
+  });
+  process.env[key] = JSON.stringify([approved]);
+  const runtime = createOpenCodeRunRuntime({ CONFIG: { openCodeCliMajor: "1", readOnlyRetryMaxElapsedMs: 1000 },
+    nowMs: Date.now, timeoutForAgent: () => 1000, maxReadOnlyAgentRetries: 0,
+    readAgentDebugMetadata: async () => ({ ok: true, metadata: { provider: "demo", model: "unapproved" } }),
+    allowlistedModelOverride: () => null, applyModelOverrideToMetadata: metadata => metadata,
+    commandShape: () => "opencode", emptyOpenCodeUsage: () => ({}), logEvent: () => {}, mergeHeavyToolCalls: () => [],
+    providerSlotWaitStorage: { getStore() { delete process.env[key]; return null; } },
+  });
+  const plan = { lockType: "read", scopeContract: { scope: { read: ["allowed.txt"], forbidden: [] } } };
+  const run = lockPlan => runtime.runOpenCodeWithPolicy("explore", "fixture task", process.cwd(), true, lockPlan);
+  const delegated = await run({ ...plan, orchestratorMode: "contractor" });
+  assert.equal(delegated.errorType, "provider_route_runner_unsupported");
+  const denied = await run(plan);
+  assert.equal(denied.errorType, "provider_route_model_rejected");
+  assert.equal(denied.agentNeverStarted, true);
 });
 
 test("effective provider cannot change the hostname, HTTPS port, scheme, adapter or wire model", () => {
@@ -75,6 +120,69 @@ test("the gateway checks authentication and wire model before any upstream activ
 test("the credential is selected only for an attested route and is never part of policy diagnostics", async () => {
   const route = attestProviderRoute(asPolicy({ ...approved, apiKeyEnv: "PROVIDER_TOKEN" }), approved, null, config);
   await assert.rejects(startProviderRouteGateway(route, () => ""), { errorType: "provider_route_credential_missing" });
+});
+
+test("worker attestation pins both default models and the local gateway transport", () => {
+  const gateway = { baseURL: "http://127.0.0.1:49152/v1", token: "fixture-local-auth" };
+  const model = `${ROUTE_PROVIDER_ID}/${approved.model}`;
+  const worker = {
+    model, small_model: model, plugin: [], mcp: {}, enabled_providers: [ROUTE_PROVIDER_ID],
+    provider: { [ROUTE_PROVIDER_ID]: { npm: ROUTE_ADAPTER, models: { review: { name: "review" } },
+      options: { baseURL: gateway.baseURL, apiKey: gateway.token } } },
+  };
+  assert.equal(verifyProviderRouteWorkerConfig(worker, approved, gateway), true);
+  for (const change of [
+    input => { input.model = "example/other"; },
+    input => { input.small_model = "example/other"; },
+    input => { input.enabled_providers.push("another"); },
+    input => { input.disabled_providers = [ROUTE_PROVIDER_ID]; },
+    input => { input.disabled_providers = true; },
+    input => { input.plugin.push("fixture-plugin"); },
+    input => { input.mcp = null; },
+    input => { input.mcp.fixture = { enabled: true }; },
+    input => { input.provider[ROUTE_PROVIDER_ID].options.baseURL += "/changed"; },
+    input => { input.provider[ROUTE_PROVIDER_ID].options.apiKey = "fixture-different-auth"; },
+    input => { input.provider[ROUTE_PROVIDER_ID].options.headers = { authorization: "fixture" }; },
+    input => { input.provider[ROUTE_PROVIDER_ID].npm = "another-adapter"; },
+    input => { input.provider[ROUTE_PROVIDER_ID].models.review.id = "another-model"; },
+    input => { input.provider[ROUTE_PROVIDER_ID].models.review.provider = { api: "https://unapproved.example" }; },
+  ]) {
+    const changed = structuredClone(worker);
+    change(changed);
+    assert.equal(verifyProviderRouteWorkerConfig(changed, approved, gateway), false);
+  }
+});
+
+test("transport forwards only approved requests and stops after a redirect", async t => {
+  const route = attestProviderRoute(asPolicy({ ...approved, apiKeyEnv: "PROVIDER_TOKEN" }), approved, null, config);
+  const forwarded = [];
+  const request = (endpoint, options, onReply) => {
+    const chunks = [];
+    const upstream = new Writable({ write(chunk, _encoding, done) { chunks.push(chunk); done(); } });
+    upstream.setTimeout = () => {};
+    upstream.once("finish", () => {
+      forwarded.push({ endpoint: endpoint.href, options, body: JSON.parse(Buffer.concat(chunks).toString()) });
+      const redirect = forwarded.length === 2;
+      const reply = Readable.from([redirect ? "" : '{"ok":true}']);
+      reply.statusCode = redirect ? 307 : 200;
+      reply.headers = redirect ? { location: "https://unapproved.example/v1/chat/completions" } : { "content-type": "application/json" };
+      onReply(reply);
+    });
+    return upstream;
+  };
+  const gateway = await startProviderRouteGateway(route, () => "fixture-upstream-auth", request);
+  t.after(() => gateway.close());
+  const post = () => fetch(`${gateway.baseURL}/chat/completions`, { method: "POST",
+    headers: { authorization: `Bearer ${gateway.token}` }, body: JSON.stringify({ model: approved.model, messages: [] }) });
+  assert.deepEqual(await (await post()).json(), { ok: true });
+  assert.equal(forwarded[0].endpoint, "https://provider.example/v1/chat/completions");
+  assert.equal(forwarded[0].options.rejectUnauthorized, true);
+  assert.equal(forwarded[0].options.headers.authorization, "Bearer fixture-upstream-auth");
+  assert.equal(forwarded[0].body.model, approved.model);
+  assert.equal((await post()).status, 403);
+  assert.equal((await post()).status, 403);
+  assert.equal(forwarded.length, 2);
+  assert.deepEqual(gateway.evidence(), { ...approved, sent: 2, accepted: 1, blocked: "provider_route_redirect_blocked" });
 });
 
 
