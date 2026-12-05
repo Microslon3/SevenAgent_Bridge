@@ -126,7 +126,9 @@ node --expose-gc bin/benchmarks/queue-recovery.js --source /path/to/candidate --
 Each run keeps 50,000 terminal jobs in SQLite. It tests 1, 300 and 1,000 active
 jobs with one expired job, 300 fresh locally tracked jobs, and recovery of 300
 expired jobs in one transaction. The Node path runs the same planner as native
-recovery and commits the planned changes. Compare matching `resultSha256`
+recovery and commits the planned changes. The fixture has no pipelines and
+disables retry dispatch to keep asynchronous scheduler work out of the
+measurements. Compare matching `resultSha256`
 values for the recovered IDs and resulting rows before comparing performance.
 An instrumented pass counts executed SQL statements and the bytes of private
 fields materialized into Node. It samples JavaScript heap at statement

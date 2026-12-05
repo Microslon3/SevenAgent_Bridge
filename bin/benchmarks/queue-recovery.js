@@ -76,9 +76,9 @@ function seedJobs(db, prefix, count, status, expired = 0) {
   db.exec("COMMIT");
 }
 
-async function measure(db, I, active, expired, tracked = 0) {
+async function measure(db, reconcile, localJobs, active, expired, tracked = 0) {
   seedJobs(db, "active", active, "running", expired);
-  for (let i = expired; i < expired + tracked; i++) I.QUEUE_JOBS.set(`active-${i}`, {});
+  for (let i = expired; i < expired + tracked; i++) localJobs.set(`active-${i}`, {});
   const reset = db.prepare(`
     UPDATE opencode_jobs SET status='running', finished_at=NULL, updated_at=NULL, record_json=?,
       heartbeat_at=?, lease_expires_at=?, revision=1 WHERE status='interrupted'
@@ -86,14 +86,14 @@ async function measure(db, I, active, expired, tracked = 0) {
   const readResult = db.prepare("SELECT job_id, status, revision, record_json FROM opencode_jobs WHERE job_id LIKE 'active-%' ORDER BY job_id");
   const restore = () => { if (expired) reset.run(record, earlier, earlier); };
   for (let i = 0; i < 3; i++) {
-    assert.equal(I.reconcileStaleQueueRecords(db, now).length, expired);
+    assert.equal(reconcile(db, now).length, expired);
     restore();
   }
 
   global.gc();
   const heapBeforeBytes = process.memoryUsage().heapUsed;
   const work = { statements: 0, recordJsonBytes: 0, ciphertextBytes: 0, heapBeforeBytes, peakHeapUsedBytes: heapBeforeBytes };
-  const ids = I.reconcileStaleQueueRecords(measuredConnection(db, work), now);
+  const ids = reconcile(measuredConnection(db, work), now);
   assert.equal(ids.length, expired);
   // Hash row state outside the measurement and omit ordering between equal-priority jobs.
   const resultSha256 = digest({ ids: ids.toSorted(), rows: readResult.all() });
@@ -105,13 +105,13 @@ async function measure(db, I, active, expired, tracked = 0) {
     const timerStarted = performance.now();
     const timer = new Promise(resolve => setTimeout(() => resolve(Math.max(0, performance.now() - timerStarted - 1)), 1));
     const started = performance.now();
-    const recovered = I.reconcileStaleQueueRecords(db, now);
+    const recovered = reconcile(db, now);
     latency.push(performance.now() - started);
     lag.push(await timer);
     assert.equal(recovered.length, expired);
     restore();
   }
-  I.QUEUE_JOBS.clear();
+  localJobs.clear();
   db.exec("DELETE FROM opencode_jobs WHERE job_id LIKE 'active-%'");
   return { active, expired, tracked, samples, resultSha256, work: { ...work,
     heapGrowthBytes: work.peakHeapUsedBytes - work.heapBeforeBytes },
@@ -135,14 +135,20 @@ try {
     CODEX_OPENCODE_STATE_DIR: stateDir,
   });
   const { __selfTest: { internals: I, hooks } } = await import(pathToFileURL(path.join(source, "server.js")).href);
+  const { createQueueLeaseRuntime } = await import(pathToFileURL(path.join(source, "lib", "queue", "leases.js")).href);
   hooks.stateDirectoryOverride = stateDir;
+  const localJobs = new Map();
+  const { reconcileStaleQueueRecords: reconcile } = createQueueLeaseRuntime({
+    BRIDGE_INSTANCE_ID: I.BRIDGE_INSTANCE_ID, CONFIG: I.CONFIG, QUEUE_JOBS: localJobs,
+    logEvent: () => {}, propagatePipelineTerminalInTransaction: () => {}, scheduleQueueRetryPolicy: () => {},
+  });
   const db = await I.openLockDb(cwd);
   const cases = [];
   try {
     seedJobs(db, "terminal", terminal, "completed");
-    for (const active of [1, 300, 1000]) cases.push(await measure(db, I, active, 1));
-    cases.push(await measure(db, I, 300, 0, 300));
-    cases.push(await measure(db, I, 300, 300));
+    for (const active of [1, 300, 1000]) cases.push(await measure(db, reconcile, localJobs, active, 1));
+    cases.push(await measure(db, reconcile, localJobs, 300, 0, 300));
+    cases.push(await measure(db, reconcile, localJobs, 300, 300));
   } finally { db.close(); }
   const report = { version: 1, platform: process.platform, arch: process.arch, node: process.version,
     terminal, requestBytes: Buffer.byteLength(request), recordBytes: Buffer.byteLength(record), cases };
