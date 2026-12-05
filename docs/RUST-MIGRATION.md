@@ -1,5 +1,22 @@
 # Rust migration for the Windows process supervisor
 
+## Native benchmark fixtures
+
+Run the fixture generators from the repository root before running the native
+examples for OpenCode streams, path scopes, provider routes, queue retry, or
+scope contracts.
+
+```sh
+node migration/opencode-stream/make-fixture.js
+node migration/path-scope/make-fixture.js
+node migration/provider-route/make-fixture.js
+node migration/queue-retry/make-fixture.js
+node migration/scope-contract/make-fixture.js
+cargo run --locked --release --manifest-path native/bridge-core/Cargo.toml --example provider_route_bench
+```
+
+The state-prune and worktree-registry examples use the checked-in SQL fixtures.
+
 ## 1. Legacy baseline
 
 The Bridge starts a Node.js process supervisor for managed commands. The Windows
@@ -393,7 +410,7 @@ SQLite dependency were removed from the core. Commits cb4210a and d344a2c retain
 and tests. The Windows process guard owns native supervision and Job
 Object cleanup.
 
-The broader Rust migration is paused. Existing native operations remain
+The Rust migration continues incrementally. Existing native operations remain
 tracked by their Windows and Rust/Node compatibility checks.
 
 ## 23. SQLite queue claim and watchdog lease in Rust
@@ -456,3 +473,561 @@ cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
 node --test tests/queue-recovery-rust.test.js
 node bin/verify-isolated.js --node tests/review-flex-resume.js
 ~~~
+
+## 26. Provider route policy in Rust
+
+`--provider-route-v1` moves the provider route security boundary into the
+Bridge core. It parses and normalizes the operator policy, rejects duplicate
+provider/model pairs, computes the persisted SHA-256 fingerprint with
+deterministic ordering, selects the effective primary or fallback route, and
+attests the effective adapter, model and HTTPS origin against the approved
+route. It also performs the exact-shape check of the isolated worker
+configuration against the local gateway.
+
+The server calls `attestProviderRouteAsync` and
+`verifyProviderRouteWorkerConfigAsync`. A native rejection is final. When the
+core is unavailable or returns a malformed frame, the existing JavaScript
+implementation runs as the compatibility path. Synchronous policy parsing and
+fingerprinting stay in JavaScript for now: those calls run at enqueue and queue
+startup and must not block the event loop on a subprocess.
+
+The Rust result includes the full `endpoint`, not only the origin, so the Node
+gateway forwards to the same `/chat/completions` path as before. Refusal
+messages are static and never echo an untrusted origin or credential name.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/provider-route-rust.test.js tests/provider-route.test.js tests/native-core-resident.test.js
+~~~
+
+## 27. Path rules and Scope Contract paths in Rust
+
+`--path-scope-v1` moves the lexical path rules into the Bridge core:
+normalization of lock paths, `*`/`**`/`?`/class/brace glob matching,
+prefix overlaps, serial-only labels, unsafe changed files, group assessment
+and the path fields of an already validated Scope Contract.
+
+The Node adapter in `lib/path-scope-native.js` supplies the live filesystem
+facts the pure Rust rules do not probe: the workspace case mode and the
+bracket or brace spellings that name an existing literal path. Drive-root and
+drive-relative spellings stay on the JavaScript compatibility path because
+they depend on the operating system's current drive.
+
+`parallelGroupScopeReport` calls `assessGroupScope` asynchronously. A valid
+native reply supplies `serialOnlyMatches` and the normalized `disallowedFiles`.
+An unavailable or malformed reply falls through to the existing JavaScript
+block. The native assessment builds allowed matchers once per group and caches
+compiled globs, which removes the per-file, per-pattern `RegExp` construction.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/path-scope-rust.test.js tests/native-core-resident.test.js
+node tests/review-parallel-parity.js --filter=L-2-F4-6
+~~~
+
+## 28. Scope Contract policy in Rust
+
+`--scope-contract-v1` moves the remaining policy projection out of
+`lib/scope-contract.js`. `normalizePolicy` accepts an object already validated
+by zod, normalizes owner keys and merges the default shared, serial-only and
+forbidden lists. `applyPolicy` projects ownership, delegation and inferred
+write scope onto each job. `formatContract` renders the exact agent prompt and
+applies the caller-spelling map so case-folded lock paths never reach an agent.
+
+The server awaits the native policy load in `loadProjectAgentPolicy`, uses a
+native pre-adjustment in `createPipelinePlanAsync`, and formats prompts through
+`buildCompactPromptAsync`. A missing or malformed native reply falls back to the
+existing JavaScript implementation. The synchronous planner and formatter stay
+available for tests and for callers that cannot await.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/scope-contract-rust.test.js tests/native-core-resident.test.js
+node tests/review-tools-pipelines.js
+node tests/review-flex-self-check.js
+~~~
+
+## 29. Queue retry policy and backoff in Rust
+
+`--queue-retry-v1` moves the pure retry decisions out of
+`lib/queue/retry.js`: model grammar and allowlist validation, the
+`models`/`maxAttempts` policy shape, first-model pinning, queue/profile
+refusals, requeue idempotency keys, the 45/90/180 second infrastructure wait,
+the doubling blocked-workspace backoff, the capped auto-integration delay,
+model labels and terminal decision-pending truthiness.
+
+The enqueue path awaits the native policy application before lock planning.
+The terminal retry decision awaits native validation before requeueing,
+and auto-integration awaits the native retry delay. Each adapter falls back to
+the existing JavaScript function. The encrypted request, queue admission and
+worktree cleanup remain in Node; the terminal-row CAS moved in section 32.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/queue-retry-rust.test.js tests/native-core-resident.test.js
+node --test tests/property-queue-retry.js
+node tests/review-day5-retry-intent.js
+~~~
+
+## 30. OpenCode event stream in Rust
+
+`--opencode-stream-v1` moves the stdout state machine out of
+`lib/opencode-events.js`. It parses each line once and returns final text,
+model evidence, tool outcomes, stream integrity, permission denials, structured
+error events and the step/tool metric events.
+
+`inspectOpenCodeEventStreamWithNativeMetrics` calls the native stream operation,
+redacts raw tool targets, then calls the existing native usage aggregator.
+Provider error wording, final-text redaction and retry-after parsing stay in
+Node. A missing or malformed native reply falls back to the previous JavaScript
+inspection and native metrics path.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/opencode-stream-rust.test.js tests/opencode-rust-metrics.test.js
+npm run test:events
+~~~
+
+## 31. Pause-aware retry choice and scheduler delays in Rust
+
+The existing `--queue-retry-v1` operation now also resolves a candidate's
+provider/model/quota pause keys, chooses the first free rotated model or the one
+whose pause ends first, and computes the scheduler's next wake delay from pending,
+planned and blocked records.
+
+`applyQueueRetryPolicy` awaits the native chooser before requeueing.
+`createQueueSchedulerRuntime` awaits the native next-delay decision before
+arming its timer. `queueBlockedBackoffPatch` awaits the native blocked backoff.
+Each adapter falls back to the existing JavaScript function.
+
+The encrypted request, queue admission and worktree cleanup remain in Node.
+The terminal-row CAS is covered by section 32.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/queue-retry-rust.test.js
+node --test tests/property-queue-retry.js
+node tests/review-day5-retry-intent.js
+node tests/review-batch-race.js
+node tests/review-queue.js
+~~~
+
+## 32. Terminal requeue transactions in Rust
+
+`--queue-requeue-v2` moves the revision-checked writes on terminal
+`opencode_jobs` rows out of `lib/queue/retry.js`. The terminal part supports
+three cases:
+
+- `markRequeued` records the successor and the retry decision on the original
+  row with a revision-and-status CAS;
+- `patchTerminal` applies retry-settle or not-requeued fields under the same
+  CAS and returns the current summary when a condition refuses the write;
+- `readTerminal` returns a terminal row without writing it.
+
+The retry path sends already-sanitized fields, because secret redaction remains
+in Node. `markQueueJobRequeued` and `patchTerminalQueueSummary` await the native
+transaction and fall back to their existing SQLite implementation when the
+operation is unavailable or the native reply is malformed. The encrypted
+request, queue admission and worktree cleanup stay in Node.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/queue-requeue-rust.test.js tests/native-core-resident.test.js
+node tests/review-day5-retry-intent.js
+node tests/review-batch-race.js
+node tests/review-queue.js
+~~~
+
+## 33. Queue admission in Rust
+
+The same `--queue-requeue-v2` operation now has an `admit` case for the insert
+side of `persistQueueRecord`. Node still builds the sanitized durable summary
+and encrypts the request; Rust receives the opaque ciphertext and runs the
+admission transaction on the state database:
+
+- `BEGIN IMMEDIATE` and a job-id existence check;
+- idempotency lookup with the stored request fingerprint;
+- the configured soft-capacity check from SQLite page counts;
+- the `opencode_jobs` insert with the existing revision and owner fields.
+
+A missing job returns the insert outcome, a matching key returns the original
+job id, and a different fingerprint returns the same idempotency conflict as
+the JavaScript path. A capacity refusal carries `usedBytes` and
+`projectedBytes`, and an existing job id falls through to the update path in
+section 34. Unknown or malformed replies also fall back to JavaScript.
+
+The encryption, decryption, durable-summary policy, queue admission semantics
+outside the insert and worktree cleanup stay in Node.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/queue-admission-rust.test.js tests/native-core-resident.test.js
+node tests/review-day5-retry-intent.js
+node tests/review-batch-race.js
+node tests/review-queue.js
+~~~
+
+## 34. Existing-record queue updates in Rust
+
+`--queue-requeue-v2` now also handles the update branch of
+`persistQueueRecord`. The native operation is split into two steps because Node
+still owns the sanitized durable summary:
+
+- `prepareUpdate` reads the current row and decides whether it is terminal,
+  owned by another generation, stale, or only advanced by a heartbeat;
+- Node builds the next sanitized summary and revision;
+- `commitUpdate` performs the owner/revision/lease/cancellation CAS and updates
+  the row.
+
+The commit checks the same predicates as JavaScript: current status and
+revision, non-empty owner generation, unexpired job lease, no cancellation
+request, and an unexpired `bridge_instances` lease. A lost CAS returns the
+current row so `loadPersistedQueueRecord` can update in-memory state. Terminal
+statuses `completed`, `failed` and `cancelled` stay on the existing terminal
+transaction. Missing rows, malformed replies and native failures fall back to
+the JavaScript update transaction.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/queue-update-rust.test.js tests/native-core-resident.test.js
+node tests/review-day5-retry-intent.js
+node tests/review-queue.js
+node tests/review-queue-cost.js
+node tests/review-queue-features.js
+~~~
+
+## 35. Terminal queue commits and pipeline propagation in Rust
+
+`--queue-requeue-v2` now also moves `persistTerminalQueueRecord` into the
+native core. `prepareTerminal` returns the current row and the
+heartbeat-adjusted attempted revision. Node builds the sanitized durable
+summary candidates for the pre-execution, active and cancellation branches,
+then `commitTerminal` runs the matching transaction.
+
+The native transaction keeps the existing fences:
+
+- pre-execution rows require the current status, revision, owner instance and
+  owner generation;
+- active rows also require an active status, no cancellation request and an
+  unexpired `bridge_instances` lease;
+- a requested cancellation wins after the active update fails and uses the
+  current revision;
+- sibling jobs and the parent pipeline are updated in the same transaction.
+
+The cancellation envelope still belongs to Node. When a branch would write a
+cancelled row without an envelope, Rust rolls back and returns
+`needsCancellationEnvelope`; Node encrypts the cancellation result and repeats
+the commit. Missing rows, malformed replies and native errors fall back to
+`persistTerminalQueueRecord`.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/queue-terminal-rust.test.js tests/native-core-resident.test.js
+node tests/review-day5-retry-intent.js
+node tests/review-queue.js
+node tests/review-batch-race.js
+node tests/review-queue-cost.js
+node tests/review-queue-features.js
+node tests/review-queue-regressions.js
+~~~
+
+## 36. Atomic pipeline activation in Rust
+
+`--queue-requeue-v2` now also implements `activatePipelineBatch`. Node still
+validates child records, encrypts child results and pipeline details and
+builds the durable summaries. The native transaction owns the rest:
+
+- projected state-capacity refusal;
+- authoritative pipeline claim by status, revision, owner instance, owner
+  generation, child count, expected child count and batch state;
+- insert each child as `held` and add its pipeline relation;
+- release each child from `held` revision 0 to `pending` revision 1;
+- update the pipeline to `running` with a revision, heartbeat, lease,
+  expected child count, batch state, cleanup state and `queue_mode=sqlite`;
+- commit only when every child release and the pipeline CAS succeed.
+
+The existing JavaScript implementation remains the fallback for an unavailable
+or malformed native reply. Semantic failures such as capacity,
+`pipeline_concurrent_update` and `pipeline_batch_idempotency_conflict` are
+returned unchanged.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/queue-pipeline-rust.test.js tests/native-core-resident.test.js
+node tests/review-queue.js
+node tests/review-tools-pipelines.js
+node tests/review2-f.js
+~~~
+
+## 37. Pipeline claim and snapshot transactions in Rust
+
+`--pipeline-store-v2` moves the durable claim and snapshot transactions out of
+`lib/pipelines/store.js`:
+
+- `prepareClaim` returns the authoritative pipeline row and the owner
+  bridge-instance lease;
+- `commitClaim` renews a lapsed own lease or writes a new owner generation with
+  the expected revision and previous owner;
+- `writeSnapshot` creates a pipeline with a capacity check or updates one with
+  the expected revision, owner generation and live bridge-instance lease.
+
+Node still builds the durable summary, encrypts request/details, generates the
+new owner generation and decides the claim outcome. `claimPersistedPipeline`
+and `writePipelineRecordSnapshot` fall back to their JavaScript transactions
+when the native operation is unavailable or malformed. Finalization
+orchestration, validation, locks and worktree cleanup remain in Node.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/pipeline-store-rust.test.js tests/native-core-resident.test.js
+node tests/review-queue.js
+node tests/review-tools-pipelines.js
+node tests/review-day5-finalizer-containment.js
+node tests/review-f6-finalize-snapshots.js
+~~~
+
+## 38. SQLite state schema creation in Rust
+
+`--state-schema-v1` creates and upgrades the project state database:
+
+- base locks, runs, changed files, jobs, pipelines and bridge instances;
+- direct-run audit tables and compatibility columns;
+- transactional migration of a legacy single-key locks table;
+- queue owner, revision, encrypted request and heartbeat columns with their
+  indexes;
+- pipeline owner, batch and child columns including the JSON backfill;
+- integration journal, preview, worktree artifact and cleanup tables;
+- final retention and lease indexes.
+
+`openLockDb` calls the native schema before its JavaScript DDL block. On
+success the base tables, compatibility columns and final indexes are skipped;
+legacy encrypted-state migration, lock-secret scrubbing and retention pruning
+still run in Node. An unavailable or malformed native reply runs the complete
+JavaScript schema path.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/state-schema-rust.test.js tests/native-core-resident.test.js
+node tests/review-queue.js
+node tests/review-tools-pipelines.js
+node tests/review2-f.js
+node tests/review-day5-finalizer-containment.js
+node tests/review-f6-finalize-snapshots.js
+~~~
+
+## 39. Retention pruning in Rust
+
+`--state-prune-v1` moves the SQLite side of `prunePersistedState` into the
+native core:
+
+- delete expired locks, sweep `queue_job_locks` associations and mark affected
+  running runs as expired;
+- delete expired consumed integration previews;
+- delete old released runs and changed files;
+- delete old terminal pipelines and jobs while preserving jobs referenced by
+  pipeline children or `queueJobIds`;
+- delete old closed integration operations and their files unless a
+  nonterminal pipeline still owns them;
+- apply terminal row caps and delete old cleaned worktree artifacts.
+
+The in-memory `QUEUE_JOBS`/`PIPELINE_RUNS` pruning and the five-minute
+`statePruneTimes` throttle stay in Node. `prunePersistedStateAsync` calls the
+native transaction and falls back to the synchronous JavaScript prune on an
+unavailable or malformed reply. Database initialization and the maintenance
+timer await the async path.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/state-prune-rust.test.js tests/native-core-resident.test.js
+node tests/review-day5-retry-intent.js
+node tests/review-queue.js
+node tests/review-tools-pipelines.js
+node tests/review-day5-finalizer-containment.js
+node tests/review-f6-finalize-snapshots.js
+~~~
+
+## 40. Worktree cleanup and retention decisions in Rust
+
+`--worktree-policy-v1` moves the pure decisions around worktree cleanup:
+
+- `cleanupDecision` handles `never`, `on_success`, `always`, force removal and
+  the source-branch identity check;
+- `branchCleanupDecision` returns skip, delete, already absent or partial;
+- `emptyRetryDecision` permits removal only for a clean write worktree at its
+  recorded base commit;
+- `sweepDecision` classifies committed-worktree rows as finish, skip or
+  cleanup based on missing paths, durable cleanup, prior labels and cursor
+  state.
+
+Node still runs `git worktree remove`, detaches links, deletes refs, measures
+artifacts and writes artifact state. The native adapter receives those command
+outcomes and the existing JavaScript paths remain the fallback.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/worktree-policy-rust.test.js tests/native-core-resident.test.js
+node tests/review-b030.js
+node tests/review-batch-race.js
+node tests/review-queue-features.js
+node tests/review-tools-pipelines.js
+node tests/review-integration-recovery.js
+node tests/review-flex-auto-integrate.js
+~~~
+
+## 41. Worktree artifact registry in Rust
+
+`--worktree-registry-v1` moves the SQLite registry transactions out of
+`lib/worktrees.js` and `lib/tools/jobs.js`:
+
+- `status` reads one artifact;
+- `reconcile` inserts discovered paths and marks active rows cleaned when they
+  vanished, except `cleanup_pending`;
+- `reserve` checks retained count and measured bytes, then inserts/updates a
+  `creating` row only over cleaned ownership;
+- `markState` applies retained/cleaned/cleanup_failed transitions and measured
+  bytes;
+- `deleteCreating` removes a failed reservation;
+- `list` returns retained artifacts with the optional job filter.
+
+Directory walking, symlink checks, byte measurement, path resolution and
+`existsSync` stay in Node. `listRetainedWorktreeArtifacts` adds the `present`
+flag after the native query. Unavailable or malformed replies fall back to the
+JavaScript SQL. The implementation is split between
+`worktree_registry.rs` (dispatch and request types), `worktree_registry/ops.rs`
+(SQLite transactions) and `worktree_registry/ops/tests.rs` (transaction tests),
+keeping every file below the 400-line target.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/worktree-registry-rust.test.js tests/native-core-resident.test.js
+node tests/review-continue-worktree.js
+node tests/review-measurement.js
+node tests/review-integration-reuse.js
+node tests/review-integration-recovery.js
+node tests/review-l025.js
+node tests/review-batch-race.js
+~~~
+
+## 42. Direct-run audit transactions in Rust
+
+`--direct-run-audit-v1` moves the `opencode_direct_runs` start, finish and
+prune transactions out of `bin/direct-run-audit.js`:
+
+- `start` prunes first (orphan abandonment, retention, row cap), refuses a
+  table full of unfinished records, then inserts the `started` row;
+- `finish` updates metrics, model evidence, sealed result and status, and
+  reports a missing run;
+- `prune` applies the same abandonment, retention and cap transaction on the
+  read path.
+
+Process liveness (`processAlive`), identifier/redaction policy, result
+sealing/opening and the project-root resolution stay in Node. The Node side
+passes the orphan run ids it judged dead; malformed or unavailable native
+replies fall back to the JavaScript SQL.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/direct-run-audit-rust.test.js tests/native-core-resident.test.js
+node tests/review-measurement.js
+node tests/review-l025.js
+node tests/review-friend-runtime.js
+node tests/review-continue-worktree.js
+~~~
+
+## 43. State envelope encryption in Rust
+
+`--state-crypto-v1` moves AES-256-GCM envelope creation and opening out of
+`lib/state/crypto.js` while key custody stays in Node:
+
+- the 32-byte queue request key is still created, linked, permission-checked
+  and cached by Node;
+- Node passes the key bytes with the plaintext and AAD to Rust;
+- Rust returns the existing `{v:1, alg:"aes-256-gcm", iv, tag, ciphertext}`
+  base64 envelope and validates the same field and size bounds when opening.
+
+Envelopes written by either implementation open in the other. Authentication
+failures and tampering fall back to `node:crypto`, which then raises the
+original error. Key-file identity, `O_NOFOLLOW`, Windows volume-ID quirks and
+the 0600 checks remain Node responsibilities. The key bytes cross a local pipe
+to the trusted `bridge-core` process; it never writes the key.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/state-crypto-rust.test.js tests/native-core-resident.test.js
+node tests/review-day5-state-key.js
+node tests/review-day5-pipeline-token.js
+node tests/review-queue.js
+node tests/review-queue-features.js
+~~~
+
+## 44. Worktree filesystem measurement in Rust
+
+`--worktree-files-v1` moves the deterministic directory walk behind worktree
+artifact accounting out of `lib/worktrees.js`:
+
+- `measure` counts regular file bytes below a retained worktree, stops at the
+  configured byte or entry cap, and rejects a root that is a file or a link;
+- `discover` lists unknown entries under the generated worktree root, measures
+  new directories and reports links or unreadable entries as
+  `cleanup_failed`.
+
+The Node walk still runs whenever the native reply is unavailable or
+malformed. Cache paths, capacity policy, registry writes and `existsSync`
+checks stay in Node. Reparse points are never followed; on Windows the native
+walk reports a junction's reparse target length, matching `lstat` byte
+accounting.
+
+~~~powershell
+cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml
+node --test tests/worktree-files-rust.test.js tests/native-core-resident.test.js
+node tests/review-continue-worktree.js
+node tests/review-measurement.js
+node tests/review-integration-reuse.js
+node tests/review-integration-recovery.js
+~~~
+
+## 45. Secret redaction in Rust (synchronous wasm)
+
+Redaction is called from synchronous log, persistence and patch paths (157
+call sites), so the async native-core process cannot serve it. The rules live
+in `native/redaction-core` and are compiled to a synchronous WebAssembly
+module by `native/redaction-wasm`:
+
+- `redact_likely` removes private-key blocks and credential-shaped tokens;
+- `redact_sensitive` also applies the greedy log rules for bearer/basic,
+  oauth, JWT, provider tokens, URL passwords, credential assignments and
+  query parameters;
+- `patch_likely_secret_lines` reports added patch lines that introduce a
+  credential, including wrapped and JSON-escaped key bodies.
+
+The core uses fancy-regex for the lookaround and backreference rules. Every
+rule has a literal prefilter, and a backtrack-limit error returns
+`RedactionError` instead of panicking; Node then falls back to the existing
+JavaScript implementation. That keeps a missed secret from being treated as
+a successful native pass.
+
+`lib/redaction-wasm.js` loads the artifact synchronously from
+`CODEX_OPENCODE_REDACTION_WASM`, from a `redaction_wasm.wasm` next to
+`CODEX_OPENCODE_RUST_CORE`, or from the default cargo target path. Setup
+validates the configured file. Without the artifact the JavaScript rules run
+unchanged.
+
+~~~powershell
+rustup target add wasm32-unknown-unknown
+cargo build --release --target wasm32-unknown-unknown --manifest-path native/redaction-wasm/Cargo.toml
+node --test tests/redaction-rust.test.js tests/native-core-resident.test.js
+node tests/review-g05-secrets.js
+node tests/review2-b.js
+node tests/review-friend-logging.js
+node tests/review-ops-log-coverage.js
+node tests/review-fault-log.js
+node tests/review-postrun.js
+node bin/ops-log.js --self-test
+~~~
+
+The golden corpus in `tests/fixtures/redaction-golden.json`, a seeded fuzz
+corpus and the G-05/Review2-B suites compare native output byte-for-byte with
+the JavaScript reference. The native path is optional and slower than V8 on
+ordinary log strings; it exists to move the rules into Rust while preserving
+the synchronous API, and the JavaScript path remains the default when the
+artifact is absent.

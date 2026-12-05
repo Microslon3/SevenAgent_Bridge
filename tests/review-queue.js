@@ -317,7 +317,7 @@ test("D1 heartbeat re-takes a lapsed lease of a pre-execution record", async () 
   const record = await persistedRecord({ status: "held" });
   QUEUE_JOBS.set(record.jobId, record);
   await lapseQueueLease(record);
-  heartbeatKnownQueueState();
+  await heartbeatKnownQueueState();
   const row = await jobRow(record.jobId);
   assert.ok(Date.parse(row.lease_expires_at) > Date.now(), "the heartbeat must renew the lapsed lease");
   assert.equal(row.owner_generation, record.ownerGeneration);

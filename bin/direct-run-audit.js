@@ -159,7 +159,7 @@ function storedFromExecution(execution) {
 export function createDirectRunAudit({
   openDb, closeDb, resolveProjectRoot, redact, retentionDays = 90, maxRows = 1000,
   instanceId = "", processId = process.pid, processAlive = defaultProcessAlive, legacyAbandonAfterMs = LEGACY_ABANDON_AFTER_MS,
-  sealText = null, openText = null, maxResultChars = 24000,
+  sealText = null, openText = null, maxResultChars = 24000, nativeAudit = null,
 }) {
   if (!Number.isInteger(maxRows) || maxRows < 1 || !Number.isFinite(retentionDays) || retentionDays <= 0) {
     throw new Error("Direct run audit retention must have positive bounds.");
@@ -168,20 +168,22 @@ export function createDirectRunAudit({
     const text = typeof value === "string" ? value : "";
     return text.length <= 200 && /^[a-zA-Z0-9_./:-]*$/.test(text) && redact(text) === text ? text : "redacted";
   };
+  const dbPathOf = (db) => String(db.prepare("PRAGMA database_list").get()?.file || "");
   // B-029: close start records whose owning bridge process is gone. Only a record of another
   // bridge instance is judged, only by its process (a live process, or a reused PID, keeps the
   // record open: a running job is never closed), and a record without an owner only by its age.
+  const orphanRows = (db) => db.prepare(`SELECT run_id AS runId, owner_instance_id AS ownerInstanceId, owner_process_id AS ownerProcessId,
+      started_at AS startedAt FROM opencode_direct_runs WHERE status = 'started'`).all()
+    .filter((row) => {
+      if (instanceId && row.ownerInstanceId === instanceId) return false;
+      if (Number.isInteger(Number(row.ownerProcessId)) && Number(row.ownerProcessId) > 0) {
+        return !processAlive(Number(row.ownerProcessId));
+      }
+      return Date.parse(row.startedAt) < Date.now() - legacyAbandonAfterMs;
+    });
   const abandonOrphans = (db) => {
     const now = new Date().toISOString();
-    const orphans = db.prepare(`SELECT run_id AS runId, owner_instance_id AS ownerInstanceId, owner_process_id AS ownerProcessId,
-      started_at AS startedAt FROM opencode_direct_runs WHERE status = 'started'`).all()
-      .filter((row) => {
-        if (instanceId && row.ownerInstanceId === instanceId) return false;
-        if (Number.isInteger(Number(row.ownerProcessId)) && Number(row.ownerProcessId) > 0) {
-          return !processAlive(Number(row.ownerProcessId));
-        }
-        return Date.parse(row.startedAt) < Date.now() - legacyAbandonAfterMs;
-      });
+    const orphans = orphanRows(db);
     const close = db.prepare(`UPDATE opencode_direct_runs SET status = 'abandoned', error_type = 'direct_run_owner_gone',
       finished_at = ? WHERE run_id = ? AND status = 'started'`);
     for (const row of orphans) close.run(now, row.runId);
@@ -202,6 +204,55 @@ export function createDirectRunAudit({
   const write = async (projectKey, record, initial, signal = null) => {
     const db = await openDb(projectKey);
     try {
+      if (!initial && ["direct", "parallel"].includes(record.kind) && signal?.aborted) {
+        record.status = "cancelled";
+        record.errorType = "agent_cancelled_by_client";
+      }
+      if (nativeAudit) {
+        let outcome;
+        try {
+          if (initial) {
+            const now = new Date().toISOString();
+            outcome = await nativeAudit.start({
+              dbPath: dbPathOf(db),
+              record: {
+                runId: record.runId,
+                projectKey,
+                kind: record.kind,
+                jobId: record.jobId,
+                startedAt: record.startedAt,
+                agent: record.agent,
+                runnerProfile: record.runnerProfile,
+                codexProfile: record.codexProfile,
+                ownerInstanceId: identifier(instanceId),
+                ownerProcessId: Number.isInteger(processId) ? processId : null,
+              },
+              maxRows,
+              retentionCutoffIso: new Date(Date.now() - retentionDays * 86400000).toISOString(),
+              now,
+              orphanRunIds: orphanRows(db).map((row) => row.runId),
+            });
+          } else {
+            outcome = await nativeAudit.finish({
+              dbPath: dbPathOf(db),
+              record: {
+                runId: record.runId,
+                status: record.status,
+                errorType: record.errorType,
+                finishedAt: record.finishedAt,
+                durationMs: record.durationMs,
+                configuredModel: record.configuredModel,
+                modelEvidencePresent: record.modelEvidencePresent,
+                metrics: record.metrics,
+                resultSealed: record.resultSealed || null,
+                resultChars: record.resultChars,
+              },
+            });
+          }
+        } catch { outcome = undefined; }
+        if (outcome?.ok) return;
+        if (outcome && outcome.ok === false) throw new Error(outcome.error || "Direct run audit write failed.");
+      }
       db.exec("BEGIN IMMEDIATE");
       try {
         prune(db, initial ? 1 : 0);
@@ -404,7 +455,21 @@ export function createDirectRunAudit({
       let db;
       try {
         db = await openDb(await resolveProjectRoot(cwd));
-        prune(db);
+        let pruned = false;
+        if (nativeAudit) {
+          try {
+            const now = new Date().toISOString();
+            const outcome = await nativeAudit.prune({
+              dbPath: dbPathOf(db),
+              maxRows,
+              retentionCutoffIso: new Date(Date.now() - retentionDays * 86400000).toISOString(),
+              now,
+              orphanRunIds: orphanRows(db).map((row) => row.runId),
+            });
+            pruned = outcome?.ok === true;
+          } catch { pruned = false; }
+        }
+        if (!pruned) prune(db);
         const records = db.prepare(`${RECORD_SELECT} ORDER BY started_at DESC, run_id DESC LIMIT ?`).all(maxRows)
           .map(viewRecord);
         return { records, coverage: { ...coverage, available: true } };

@@ -10,7 +10,7 @@ const configurations = {
   core: {
     crate: "bridge-core", binary: "bridge-core", binaryKey: "CODEX_OPENCODE_RUST_CORE",
     suites: ["opencode-rust-metrics.test.js", "git-patch-rust.test.js", "validation-rust-admission.test.js",
-      "native-core-resident.test.js", "rust-mcp-stdio.test.js", "property-locks.js",
+      "native-core-resident.test.js", "rust-mcp-stdio.test.js", "provider-route-rust.test.js", "path-scope-rust.test.js", "scope-contract-rust.test.js", "queue-retry-rust.test.js", "queue-requeue-rust.test.js", "queue-admission-rust.test.js", "queue-update-rust.test.js", "queue-terminal-rust.test.js", "queue-pipeline-rust.test.js", "pipeline-store-rust.test.js", "state-schema-rust.test.js", "state-prune-rust.test.js", "worktree-policy-rust.test.js", "worktree-registry-rust.test.js", "worktree-files-rust.test.js", "direct-run-audit-rust.test.js", "state-crypto-rust.test.js", "redaction-rust.test.js", "opencode-stream-rust.test.js", "property-locks.js",
       "queue-ownership-rust.test.js", "queue-heartbeat-rust.test.js", "queue-recovery-rust.test.js"],
   },
   "windows-guard": {
@@ -58,6 +58,23 @@ try {
   const env = await prepareTestEnvironment(path.join(fixture, "environment"), systemEnv, { copyProfiles: false });
   env.GIT_CONFIG_NOSYSTEM = "1";
   env[binaryKey] = executable;
+  if (mode === "core") {
+    const wasmTarget = "wasm32-unknown-unknown";
+    const installed = execFileSync("rustup", ["target", "list", "--installed"], { cwd: root, encoding: "utf8" });
+    if (!installed.split(/\s+/).includes(wasmTarget)) {
+      throw new Error(`Redaction wasm prerequisite missing: run rustup target add ${wasmTarget}`);
+    }
+    const redactionTargetDir = path.join(fixture, "cargo-redaction");
+    run("cargo", ["test", "--locked", "--release", "--manifest-path", "native/redaction-core/Cargo.toml",
+      "--target", target, "--target-dir", redactionTargetDir]);
+    run("cargo", ["build", "--locked", "--release", "--manifest-path", "native/redaction-wasm/Cargo.toml",
+      "--target", wasmTarget, "--target-dir", redactionTargetDir]);
+    const wasm = path.join(redactionTargetDir, wasmTarget, "release", "redaction_wasm.wasm");
+    const wasmInfo = await lstat(wasm).catch(() => null);
+    if (!wasmInfo?.isFile() || !wasmInfo.size) throw new Error(`Cargo did not produce ${wasm}`);
+    env.CODEX_OPENCODE_REDACTION_WASM = wasm;
+    console.log(`Redaction wasm: ${wasm}\nSHA-256: ${createHash("sha256").update(await readFile(wasm)).digest("hex")}`);
+  }
   console.log(`Node native fixtures (${suites.length} suites): ${suites.join(", ")}`);
   run(process.execPath, ["--test", "--test-concurrency=1", ...suites.map((suite) => `tests/${suite}`)], env);
 } finally {

@@ -8,8 +8,9 @@ import { scopeContractSchema, MAX_AGENT_TIMEOUT_MS } from "../../lib/scope-contr
 // boundaries. The admission stub uses a UNIQUE key, not a retry-policy model.
 export function retryFixture({ summary = {}, maxAttempts = 3, failMark = false, receiptFault = "", resolveRoot, logEvent = () => {},
   models = [], modelRequirement, pauses = new Map(), storedRequest = {}, status = "failed", cancellationRequestedAt = "",
-  requestEncrypted = "opaque", decryptError = null, admissionResult = null, afterAdmission = () => {} } = {}) {
-  const db = new DatabaseSync(":memory:");
+  requestEncrypted = "opaque", decryptError = null, admissionResult = null, afterAdmission = () => {}, dbFile = "",
+  queueRequeueNative = null, nativeStateDbPath = null } = {}) {
+  const db = new DatabaseSync(dbFile || ":memory:");
   db.exec(`CREATE TABLE opencode_jobs (job_id TEXT PRIMARY KEY, cwd TEXT, status TEXT,
     revision INTEGER, idempotency_key TEXT, request_encrypted TEXT, record_json TEXT,
     updated_at TEXT, cancellation_requested_at TEXT);
@@ -44,7 +45,8 @@ export function retryFixture({ summary = {}, maxAttempts = 3, failMark = false, 
   const runtime = createQueueRetryRuntime({
     CONFIG: {}, QUEUE_JOBS: new Map(), QUEUE_TERMINAL_STATUSES: ["failed", "interrupted", "completed", "cancelled", "not_resumable"],
     openLockDb: async () => db, closeDb: () => {},
-    effectiveQueueMode: () => "sqlite", resolveProjectStateRoot: resolveRoot || (async cwd => cwd),
+    effectiveQueueMode: () => "sqlite", hasWriteIntent: (job) => job?.write === true,
+    resolveProjectStateRoot: resolveRoot || (async cwd => cwd),
     decryptQueueRequest: async () => { observed.decryptions++; if (decryptError) throw decryptError; return structuredClone(request); }, jobInputShape: {
       cwd: z.string(), agent: z.string(), task: z.string(), maxAttempts: z.number(),
       models: z.array(z.string()).optional(), scopeContract: scopeContractSchema.optional(),
@@ -53,6 +55,7 @@ export function retryFixture({ summary = {}, maxAttempts = 3, failMark = false, 
     },
     parseModelAllowlistEntry: policy.parseModelAllowlistEntry, allowlistedModelOverride: policy.allowlistedModelOverride,
     activeModelOverrideAllowlist: () => models,
+    queueRequeueNative, nativeStateDbPath,
     recordMatchesProject: ({ cwd }, root) => cwd === root, activeProviderPauses: async () => new Map(pauses),
     providerKeyForMetadata: ({ provider }) => provider,
     modelPauseKeyForMetadata: ({ provider, model }) => `${provider}/${model}`,
@@ -71,7 +74,7 @@ export function retryFixture({ summary = {}, maxAttempts = 3, failMark = false, 
       return { ok: true, record };
     },
   });
-  return { runtime, db, original, observed,
+  return { runtime, db, dbPath: dbFile, original, observed,
     read: () => JSON.parse(db.prepare("SELECT record_json FROM opencode_jobs WHERE job_id = 'old'").get().record_json),
     children: () => db.prepare("SELECT record FROM admissions").all().map(row => JSON.parse(row.record)),
     repairMark: () => db.exec("DROP TRIGGER refuse_mark"),

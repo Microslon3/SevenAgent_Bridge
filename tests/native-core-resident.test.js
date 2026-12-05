@@ -80,6 +80,165 @@ test("catalogue support is probed once before sharing the resident process", asy
   assert.equal(starts.length, 1);
 });
 
+const providerPolicy = JSON.stringify({ operation: "parse", raw: JSON.stringify([{
+  provider: "demo", model: "review", adapter: "@ai-sdk/openai-compatible", origin: "https://provider.example",
+}]) });
+
+const pathScopePolicy = JSON.stringify({ operation: "normalizePaths", values: ["src\\\\a.js", "./src//b.js"] });
+const scopeContractPolicy = JSON.stringify({ operation: "normalizePolicy", raw: { version: 1 } });
+const queueRetryPolicy = JSON.stringify({ operation: "autoIntegrationDelay", round: 1 });
+const openCodeStream = JSON.stringify({ stdout: JSON.stringify({ type: "text", sessionID: "s", part: { type: "text", id: "p", text: "done", time: { end: 1 } } }), maxAssistantResponseChars: 100 });
+const queueRequeue = JSON.stringify({ operation: "readTerminal", dbPath: "C:\\missing\\bridge-state.sqlite", jobId: "a" });
+const pipelineStore = JSON.stringify({ operation: "prepareClaim", dbPath: "C:\\missing\\bridge-state.sqlite", pipelineId: "p" });
+const stateSchema = JSON.stringify({ dbPath: "C:\\missing\\bridge-state.sqlite" });
+const statePrune = JSON.stringify({ dbPath: "C:\\missing\\bridge-state.sqlite", nowMs: 1, queueCutoff: "", auditCutoff: 0, auditCutoffIso: "", terminalPipelineMaxRows: 1, terminalJobMaxRows: 1, terminalIntegrationMaxRows: 1 });
+const worktreePolicy = JSON.stringify({ operation: "cleanupDecision", cleanupMode: "never", hasPath: false, success: false, branch: "", expectedBranchOid: "", actualBranchOid: "" });
+const worktreeRegistry = JSON.stringify({ operation: "status", dbPath: "C:\\missing\\bridge-state.sqlite", worktreePath: "p", cwd: "c" });
+const directRunAudit = JSON.stringify({ operation: "prune", dbPath: "C:\\missing\\bridge-state.sqlite", maxRows: 1, retentionCutoffIso: "", now: "", orphanRunIds: [] });
+const stateCrypto = JSON.stringify({ operation: "decrypt", key: "c2hvcnQ=", envelope: "{}", aad: "" });
+const worktreeFiles = JSON.stringify({ operation: "discover", root: "C:\\missing\\worktrees", knownPaths: [], maxBytes: 1, maxEntries: 1 });
+
+test("queue requeue support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  const first = await run("--queue-requeue-v2", queueRequeue);
+  assert.equal(first.ok, false);
+  assert.deepEqual(await run("--queue-requeue-v2", queueRequeue), first);
+  assert.deepEqual(oneShots, ["--queue-requeue-v2"]);
+  assert.equal(starts.length, 1);
+});
+
+test("pipeline store support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  const first = await run("--pipeline-store-v2", pipelineStore);
+  assert.equal(first.ok, false);
+  assert.deepEqual(await run("--pipeline-store-v2", pipelineStore), first);
+  assert.deepEqual(oneShots, ["--pipeline-store-v2"]);
+  assert.equal(starts.length, 1);
+});
+
+test("state schema support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  const first = await run("--state-schema-v1", stateSchema);
+  assert.equal(first.ok, false);
+  assert.deepEqual(await run("--state-schema-v1", stateSchema), first);
+  assert.deepEqual(oneShots, ["--state-schema-v1"]);
+  assert.equal(starts.length, 1);
+});
+
+test("state prune support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  const first = await run("--state-prune-v1", statePrune);
+  assert.equal(first.ok, false);
+  assert.deepEqual(await run("--state-prune-v1", statePrune), first);
+  assert.deepEqual(oneShots, ["--state-prune-v1"]);
+  assert.equal(starts.length, 1);
+});
+
+test("worktree policy support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  const first = await run("--worktree-policy-v1", worktreePolicy);
+  assert.equal(first.action, "skip");
+  assert.deepEqual(await run("--worktree-policy-v1", worktreePolicy), first);
+  assert.deepEqual(oneShots, ["--worktree-policy-v1"]);
+  assert.equal(starts.length, 1);
+});
+
+test("worktree registry support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  const first = await run("--worktree-registry-v1", worktreeRegistry);
+  assert.equal(first.ok, false);
+  assert.deepEqual(await run("--worktree-registry-v1", worktreeRegistry), first);
+  assert.deepEqual(oneShots, ["--worktree-registry-v1"]);
+  assert.equal(starts.length, 1);
+});
+
+test("direct run audit support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  const first = await run("--direct-run-audit-v1", directRunAudit);
+  assert.equal(first.ok, false);
+  assert.deepEqual(await run("--direct-run-audit-v1", directRunAudit), first);
+  assert.deepEqual(oneShots, ["--direct-run-audit-v1"]);
+  assert.equal(starts.length, 1);
+});
+
+test("state crypto support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  const first = await run("--state-crypto-v1", stateCrypto);
+  assert.equal(first.ok, false);
+  assert.deepEqual(await run("--state-crypto-v1", stateCrypto), first);
+  assert.deepEqual(oneShots, ["--state-crypto-v1"]);
+  assert.equal(starts.length, 1);
+});
+
+test("worktree files support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  const first = await run("--worktree-files-v1", worktreeFiles);
+  assert.equal(first.ok, true);
+  assert.deepEqual(await run("--worktree-files-v1", worktreeFiles), first);
+  assert.deepEqual(oneShots, ["--worktree-files-v1"]);
+  assert.equal(starts.length, 1);
+});
+
+test("OpenCode stream support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  const first = await run("--opencode-stream-v1", openCodeStream);
+  assert.equal(first.finalText, "done");
+  assert.deepEqual(await run("--opencode-stream-v1", openCodeStream), first);
+  assert.deepEqual(oneShots, ["--opencode-stream-v1"]);
+  assert.equal(starts.length, 1);
+});
+
+test("queue retry support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  assert.deepEqual(await run("--queue-retry-v1", queueRetryPolicy), { ok: true, delayMs: 10000 });
+  assert.deepEqual(await run("--queue-retry-v1", queueRetryPolicy), { ok: true, delayMs: 10000 });
+  assert.deepEqual(oneShots, ["--queue-retry-v1"]);
+  assert.equal(starts.length, 1);
+});
+
+test("scope contract support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  const first = await run("--scope-contract-v1", scopeContractPolicy);
+  assert.equal(first.ok, true);
+  assert.equal(first.policy.sharedFiles[0], "package.json");
+  assert.deepEqual(await run("--scope-contract-v1", scopeContractPolicy), first);
+  assert.deepEqual(oneShots, ["--scope-contract-v1"]);
+  assert.equal(starts.length, 1);
+});
+
+test("path scope support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  assert.deepEqual(await run("--path-scope-v1", pathScopePolicy), { ok: true, paths: ["src/a.js", "src/b.js"] });
+  assert.deepEqual(await run("--path-scope-v1", pathScopePolicy), { ok: true, paths: ["src/a.js", "src/b.js"] });
+  assert.deepEqual(oneShots, ["--path-scope-v1"]);
+  assert.equal(starts.length, 1);
+});
+
+test("provider route support is probed once before sharing the resident process", async (t) => {
+  const { run, starts, oneShots } = fixture(t);
+  await run("--git-patch-v1", patch);
+  const expected = { ok: true, routes: [{
+    provider: "demo", model: "review", adapter: "@ai-sdk/openai-compatible", origin: "https://provider.example",
+  }] };
+  assert.deepEqual(await run("--provider-route-v1", providerPolicy), expected);
+  assert.deepEqual(await run("--provider-route-v1", providerPolicy), expected);
+  assert.deepEqual(oneShots, ["--provider-route-v1"]);
+  assert.equal(starts.length, 1);
+});
+
 test("an older core keeps its resident session when the catalogue opcode is unavailable", async (t) => {
   const starts = [];
   let catalogueProbes = 0;

@@ -1,0 +1,1 @@
+CREATE TABLE worktree_artifacts (worktree_path TEXT PRIMARY KEY, cwd TEXT NOT NULL, branch TEXT NOT NULL, job_id TEXT NOT NULL, status TEXT NOT NULL, measured_bytes INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, cleaned_at TEXT);

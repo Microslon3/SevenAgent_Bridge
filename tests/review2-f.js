@@ -247,7 +247,7 @@ test("R-157 a child whose terminal writes all failed is reconciled and ends its 
   // The child's own lease lapses (nothing renews it any more); the bridge instance lease is
   // renewed by this very heartbeat because the pipeline is still tracked.
   await withDb((db) => db.prepare("UPDATE opencode_jobs SET lease_expires_at = ? WHERE job_id = ?").run(pastIso(), child.jobId));
-  heartbeatKnownQueueState();
+  await heartbeatKnownQueueState();
 
   const row = await jobRow(child.jobId);
   assert.equal(row.status, "interrupted", `the orphaned child stayed ${row.status}`);
@@ -267,7 +267,7 @@ test("R-157 a live job of another live instance is still not reconciled", async 
   // Something to heartbeat so the pass reaches this database.
   const tracked = await persistedRecord({ status: "pending" });
   QUEUE_JOBS.set(tracked.jobId, tracked);
-  heartbeatKnownQueueState();
+  await heartbeatKnownQueueState();
   assert.equal((await jobRow(record.jobId)).status, "running", "another live instance's job must be left alone");
 });
 
