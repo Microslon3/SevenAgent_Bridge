@@ -39,7 +39,8 @@ test("native pruning expires locks and removes old retained rows", async t => {
   const root = await mkdtemp(path.join(tmpdir(), "bridge-prune-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dbPath = path.join(root, "state.sqlite");
-  await schemaNative.applyStateSchema({ dbPath });
+  open(dbPath).close();
+  assert.deepEqual(await schemaNative.applyStateSchema({ dbPath }), { ok: true });
   const db = open(dbPath);
   try {
     db.exec(`INSERT INTO locks (normalized_path, owner_agent, acquisition_origin, run_id, token, lock_mode, expires_at, created_at)
@@ -88,7 +89,8 @@ test("native pruning applies terminal row caps and malformed replies are ignored
   const root = await mkdtemp(path.join(tmpdir(), "bridge-prune-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dbPath = path.join(root, "state.sqlite");
-  await schemaNative.applyStateSchema({ dbPath });
+  open(dbPath).close();
+  assert.deepEqual(await schemaNative.applyStateSchema({ dbPath }), { ok: true });
   const db = open(dbPath);
   try {
     for (const [id, time] of [["a", "2000-01-01T00:00:00.000Z"], ["b", "2001-01-01T00:00:00.000Z"], ["c", "2002-01-01T00:00:00.000Z"]]) {
