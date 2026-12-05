@@ -223,8 +223,20 @@ JSON array. For example:
 
 The effective OpenCode V1 provider must declare this adapter, the named model
 and an explicit HTTPS `options.baseURL` at the approved origin. Its path becomes
-the Chat Completions API prefix. Embedded URL credentials, query strings and
-fragments are refused. Set `apiKeyEnv` only when the upstream endpoint needs a
+the Chat Completions API prefix. For Responses API, use `"adapter": "@ai-sdk/openai"`
+and set `"basePath"` to the canonical path of the declared base URL, such as
+`"/v1"`. Bridge forwards to that prefix plus `/responses`, disables response
+storage and accepts self-contained text and local function calls. A Chat
+Completions route can also set `basePath` to pin its API prefix.
+For OpenCode Go, pin `https://opencode.ai` and `/inference/go/openai/v1`
+and set `apiKeyEnv` to the variable holding the workspace's Console API key.
+Bridge identifies itself and sends a stable session ID for that worker run.
+To use the default OpenCode Go account through Console OAuth, omit
+`apiKeyEnv` and set `CODEX_OPENCODE_GO_OAUTH_CLI` to the absolute path of the
+official `@opencode/console` JavaScript entry point after signing in through
+Console CLI. Bridge obtains and refreshes the OAuth bearer through that CLI.
+Embedded URL credentials, query strings and fragments are refused.
+Set `apiKeyEnv` only when the upstream endpoint needs a
 bearer credential. Set `apiKeyProfile` to bind that variable to a specific
 OpenCode `runnerProfile`. Bridge checks the binding before reading the variable.
 The worker receives a temporary credential for the local Bridge gateway. Select

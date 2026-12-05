@@ -17,6 +17,7 @@ fn approved(provider: &str, model: &str) -> ApprovedRoute {
         model: model.into(),
         adapter: ROUTE_ADAPTER.into(),
         origin: format!("https://{provider}.example"),
+        base_path: None,
         api_key_env: None,
         api_key_profile: None,
         automatic_fallback: None,

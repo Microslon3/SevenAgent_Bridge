@@ -5,8 +5,9 @@ use std::fmt::Write as _;
 use url::Url;
 
 use super::{
-    ApprovedRoute, DUPLICATE_ORIGIN, EXPLICIT_HTTPS, INVALID_ENTRY, INVALID_POLICY,
-    ProviderRouteError, ROUTE_ADAPTER, ROUTE_PROVIDER_ID, SECURE_HTTPS,
+    ApprovedRoute, DUPLICATE_ORIGIN, EXPLICIT_HTTPS, INVALID_BASE_PATH, INVALID_ENTRY,
+    INVALID_POLICY, ProviderRouteError, RESPONSES_ROUTE_ADAPTER, ROUTE_ADAPTER, ROUTE_PROVIDER_ID,
+    SECURE_HTTPS,
 };
 
 /// Parse and normalize a raw policy value (a JSON string containing the route array).
@@ -43,11 +44,12 @@ fn parse_value(value: &Value) -> Result<Vec<ApprovedRoute>, ProviderRouteError> 
 }
 
 fn parse_entry(entry: &Map<String, Value>) -> Result<ApprovedRoute, ProviderRouteError> {
-    const ALLOWED: [&str; 8] = [
+    const ALLOWED: [&str; 9] = [
         "provider",
         "model",
         "adapter",
         "origin",
+        "basePath",
         "apiKeyEnv",
         "apiKeyProfile",
         "automaticFallback",
@@ -69,7 +71,7 @@ fn parse_entry(entry: &Map<String, Value>) -> Result<ApprovedRoute, ProviderRout
     let adapter = entry
         .get("adapter")
         .and_then(Value::as_str)
-        .filter(|value| *value == ROUTE_ADAPTER)
+        .filter(|value| matches!(*value, ROUTE_ADAPTER | RESPONSES_ROUTE_ADAPTER))
         .ok_or(ProviderRouteError::invalid(INVALID_ENTRY))?;
     let origin = entry
         .get("origin")
@@ -89,11 +91,23 @@ fn parse_entry(entry: &Map<String, Value>) -> Result<ApprovedRoute, ProviderRout
         return Err(ProviderRouteError::invalid(INVALID_ENTRY));
     }
     let automatic_fallback = optional_bool(entry, "automaticFallback")?;
+    let responses = adapter == RESPONSES_ROUTE_ADAPTER;
     let output_token_limit_field = optional_string(entry, "outputTokenLimitField")?;
     if let Some(value) = &output_token_limit_field
-        && !matches!(value.as_str(), "max_tokens" | "max_completion_tokens")
+        && !(if responses {
+            value == "max_output_tokens"
+        } else {
+            matches!(value.as_str(), "max_tokens" | "max_completion_tokens")
+        })
     {
         return Err(ProviderRouteError::invalid(INVALID_ENTRY));
+    }
+    let base_path = optional_string(entry, "basePath")
+        .map_err(|_| ProviderRouteError::invalid(INVALID_BASE_PATH))?;
+    if (responses && base_path.is_none())
+        || base_path.as_deref().is_some_and(|path| !is_base_path(path))
+    {
+        return Err(ProviderRouteError::invalid(INVALID_BASE_PATH));
     }
 
     let url = https_url(origin)?;
@@ -105,11 +119,24 @@ fn parse_entry(entry: &Map<String, Value>) -> Result<ApprovedRoute, ProviderRout
         model: model.to_owned(),
         adapter: adapter.to_owned(),
         origin: url.origin().ascii_serialization(),
+        base_path,
         api_key_env,
         api_key_profile,
         automatic_fallback,
         output_token_limit_field,
     })
+}
+
+fn is_base_path(value: &str) -> bool {
+    value == "/"
+        || value.strip_prefix('/').is_some_and(|tail| {
+            tail.split('/').all(|segment| {
+                !matches!(segment, "" | "." | "..")
+                    && segment
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '~' | '-'))
+            })
+        })
 }
 
 fn optional_string(
@@ -218,6 +245,9 @@ pub fn bind_provider_route_policy(routes: &[ApprovedRoute]) -> Result<String, Pr
             }
             if let Some(field) = &route.output_token_limit_field {
                 fields.push(json!({ "outputTokenLimitField": field }));
+            }
+            if let Some(path) = &route.base_path {
+                fields.push(json!({ "basePath": path }));
             }
             Value::Array(fields)
         })

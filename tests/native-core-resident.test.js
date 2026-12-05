@@ -235,7 +235,12 @@ test("provider route support is probed once before sharing the resident process"
   }] };
   assert.deepEqual(await run("--provider-route-v1", providerPolicy), expected);
   assert.deepEqual(await run("--provider-route-v1", providerPolicy), expected);
-  assert.deepEqual(oneShots, ["--provider-route-v1"]);
+  const responsesRoute = { ...expected.routes[0], adapter: "@ai-sdk/openai", basePath: "/zen/v1" };
+  const responsesPolicy = JSON.stringify({ operation: "parse", raw: JSON.stringify([responsesRoute]) });
+  const responsesExpected = { ok: true, routes: [responsesRoute] };
+  assert.deepEqual(await run("--provider-route-v2", responsesPolicy), responsesExpected);
+  assert.deepEqual(await run("--provider-route-v2", responsesPolicy), responsesExpected);
+  assert.deepEqual(oneShots, ["--provider-route-v1", "--provider-route-v2"]);
   assert.equal(starts.length, 1);
 });
 
