@@ -215,7 +215,7 @@ jobs:
       - name: Verify trusted Git, doctor, private state, scoped reads, provider routes and sanitized auth
         env:
           TMPDIR: ${{ runner.temp }}
-        run: node --test tests/git-control-hardening.test.js bin/daily-doctor.test.js tests/project-setup.test.js tests/scoped-read.test.js tests/provider-route.test.js tests/sanitized-opencode-auth.test.js bin/builder-model-fallback.test.js
+        run: node --test tests/git-control-hardening.test.js tests/integration-git-batch.test.js bin/daily-doctor.test.js tests/project-setup.test.js tests/scoped-read.test.js tests/provider-route.test.js tests/sanitized-opencode-auth.test.js bin/builder-model-fallback.test.js
 
       - name: Verify OpenCode V2 tools and Gemini package provenance
         env:

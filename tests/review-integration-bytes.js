@@ -121,7 +121,7 @@ async function quarantinedOperations(repo) {
 function makeF5SnapshotRuntime(stubRunGitReadOnly) {
   const I = __selfTest.internals;
   return createIntegrationPatchRuntime({
-    CONFIG: I.CONFIG,
+    CONFIG: { ...I.CONFIG, integrationObjectReader: "legacy" },
     buildTrustedGitEnv: I.buildTrustedGitEnv,
     buildValidationEnv: I.buildValidationEnv,
     changedFileValidationErrorType: () => "changed_file_validation_error",
@@ -599,7 +599,7 @@ try {
     const simFiles = ["latin1.txt", "second.txt", "third.txt"];
     const I = __selfTest.internals;
     const simRuntime = createIntegrationPatchRuntime({
-      CONFIG: I.CONFIG,
+      CONFIG: { ...I.CONFIG, integrationObjectReader: "legacy" },
       buildTrustedGitEnv: I.buildTrustedGitEnv,
       buildValidationEnv: I.buildValidationEnv,
       changedFileValidationErrorType: () => "changed_file_validation_error",
@@ -781,7 +781,7 @@ try {
     let blobCalls = 0;
     let sizeCalls = 0;
     const simRuntime = createIntegrationPatchRuntime({
-      CONFIG: I.CONFIG,
+      CONFIG: { ...I.CONFIG, integrationObjectReader: "legacy" },
       buildTrustedGitEnv: I.buildTrustedGitEnv,
       buildValidationEnv: I.buildValidationEnv,
       changedFileValidationErrorType: () => "changed_file_validation_error",
@@ -846,7 +846,7 @@ try {
       let blobCalls = 0;
       let sizeCalls = 0;
       const simRuntime = createIntegrationPatchRuntime({
-        CONFIG: I.CONFIG,
+        CONFIG: { ...I.CONFIG, integrationObjectReader: "legacy" },
         buildTrustedGitEnv: I.buildTrustedGitEnv,
         buildValidationEnv: I.buildValidationEnv,
         changedFileValidationErrorType: () => "changed_file_validation_error",
@@ -930,7 +930,7 @@ try {
       let blobCalls = 0;
       let sizeCalls = 0;
       const simRuntime = createIntegrationPatchRuntime({
-        CONFIG: I.CONFIG,
+        CONFIG: { ...I.CONFIG, integrationObjectReader: "legacy" },
         buildTrustedGitEnv: I.buildTrustedGitEnv,
         buildValidationEnv: I.buildValidationEnv,
         changedFileValidationErrorType: () => "changed_file_validation_error",
