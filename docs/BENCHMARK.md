@@ -113,6 +113,36 @@ untouched, see subsequent commits and reject invalid state paths. To roll back
 an affected caller independently, restore `openLockDb` for that caller and keep
 the remaining read and write paths in place.
 
+### SQLite recovery candidate selection
+
+Run the same recovery fixture against clean baseline and candidate checkouts
+with dependencies installed and the same Node.js binary.
+
+```sh
+node --expose-gc bin/benchmarks/queue-recovery.js --source /path/to/baseline --out recovery-baseline.json
+node --expose-gc bin/benchmarks/queue-recovery.js --source /path/to/candidate --out recovery-candidate.json
+```
+
+Each run keeps 50,000 terminal jobs in SQLite. It tests 1, 300 and 1,000 active
+jobs with one expired job, 300 fresh locally tracked jobs, and recovery of 300
+expired jobs in one transaction. The Node path runs the same planner as native
+recovery and commits the planned changes. The fixture has no pipelines and
+disables retry dispatch to keep asynchronous scheduler work out of the
+measurements. Compare matching `resultSha256`
+values for the recovered IDs and resulting rows before comparing performance.
+An instrumented pass counts executed SQL statements and the bytes of private
+fields materialized into Node. It samples JavaScript heap at statement
+boundaries and reports growth over the post-GC starting heap. Separate passes
+measure p50 and p95 recovery latency and the delay of a pending 1 ms timer.
+Fixture setup, result hashing and restoring rows stay outside those timings.
+The fixture uses synthetic payloads and local SQLite.
+
+To roll back this optimization, restore the original planner in
+`lib/queue/leases.js` and rerun the comparison and recovery tests. The Node and
+Rust apply transactions and native receipts belong to the recovery path.
+
+### Interpreting comparisons
+
 The comparison validates identical fixture settings, cases, outcomes and output
 digests before reporting per-mode p50/p95. Compare short CI runs for
 correctness and operation counts. Use repeated larger local runs for time or

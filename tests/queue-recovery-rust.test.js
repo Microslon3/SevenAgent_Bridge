@@ -31,7 +31,8 @@ test.after(() => removeIsolatedStateDir(state));
 
 function insertJob(db, id, status, {
   owner = "foreign", generation = "generation", lease = at(-1000), heartbeat = at(-600_000),
-  requested = "", child = 0, summary = {}, encrypted = null,
+  created = at(-600_000), started = at(-600_000),
+  requested = "", child = 0, summary = {}, recordJson = JSON.stringify(summary), encrypted = null,
 } = {}) {
   db.prepare(`
     INSERT INTO opencode_jobs
@@ -39,7 +40,7 @@ function insertJob(db, id, status, {
        owner_instance_id, owner_generation, heartbeat_at, lease_expires_at, cancellation_requested_at,
        child_process_id, child_process_started_at, request_encrypted, revision)
     VALUES (?, 'fixture-cwd', ?, 'fixture', 'read', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 9)
-  `).run(id, status, at(-600_000), at(-600_000), JSON.stringify(summary), owner, generation,
+  `).run(id, status, created, started, recordJson, owner, generation,
     heartbeat, lease, requested, child, child ? at(-590_000) : "", encrypted);
 }
 
@@ -91,6 +92,21 @@ function seed(db, cancelled) {
   insertJob(db, "decryptable-unstarted", "pending", { encrypted: "opaque", lease: null });
   insertJob(db, "foreign-live", "validating", { owner: "live" });
   db.prepare("INSERT INTO bridge_instances VALUES ('live', 7, ?, ?, ?)").run(at(-50_000), at(-10), at(60_000));
+  insertJob(db, "own-orphan", "running", { owner: I.BRIDGE_INSTANCE_ID, recordJson: "{bad json" });
+  insertJob(db, "snapshot-lease", "running", { lease: null, summary: { leaseExpiresAt: at(60_000) } });
+  insertJob(db, "canonical-wins", "running", { lease: "invalid", summary: { leaseExpiresAt: at(60_000) } });
+  insertJob(db, "snapshot-start-wins", "running", {
+    owner: null, generation: null, heartbeat: "", lease: "", started: "", created: at(10),
+    summary: { startedAt: at(-600_000), cancellationRequestedAt: at(-10) },
+  });
+  insertJob(db, "snapshot-start-live", "running", {
+    owner: null, generation: null, heartbeat: "", lease: "", started: "",
+    summary: { startedAt: at(-10) },
+  });
+  insertJob(db, "empty-request", "pending", { encrypted: "" });
+  insertJob(db, "nul-request", "pending", { encrypted: "\0" });
+  insertJob(db, "blob-request", "pending", { encrypted: Buffer.alloc(0) });
+  insertJob(db, "invalid-lease-recent-heartbeat", "testing", { lease: "invalid", heartbeat: at(-10) });
 }
 
 const snapshot = db => ({
@@ -109,7 +125,9 @@ test("Rust and Node commit the same interruption or cancellation, pipeline and l
     seed(native.db, cancelled);
     installReceiptTrace(native.db);
     const expected = I.reconcileStaleQueueRecords(legacy.db, clock);
-    assert.deepEqual(new Set(expected), new Set(["abandoned", "legacy"]));
+    assert.deepEqual(new Set(expected), new Set([
+      "abandoned", "legacy", "own-orphan", "canonical-wins", "snapshot-start-wins", "empty-request",
+    ]));
     assert.deepEqual(await I.recoverStaleQueueRecords(native.db, clock), expected);
     const receipt = JSON.parse(native.db.prepare("SELECT receipt FROM native_recovery_commits").get().receipt);
     assert.equal(receipt.status, "committed");
@@ -118,12 +136,56 @@ test("Rust and Node commit the same interruption or cancellation, pipeline and l
     const actual = snapshot(native.db);
     assert.deepEqual(actual, snapshot(legacy.db));
     assert.equal(actual.pipelines[0].status, cancelled ? "cancelled" : "failed");
+    assert.equal(actual.jobs.find(row => row.job_id === "snapshot-start-wins").status, "cancelled");
     assert.deepEqual(actual.locks.map(row => row.run_id), ["another-generation", "quarantine"]);
     const record = JSON.parse(actual.jobs.find(row => row.job_id === "abandoned").record_json);
     assert.equal(record.orphanChildProcessId, process.pid);
     assert.equal(record.task, undefined);
     assert.equal(record.taskSha256.length, 64);
   }
+});
+
+test("recovery materializes snapshots only for candidates and bounds each batch", async t => {
+  const { db } = await fixture(t, "recovery-projection");
+  const localJobs = new Map(Array.from({ length: 300 }, (_, i) => [`local-${i}`, {}]));
+  const summary = { evidence: "S".repeat(8192) };
+  const encrypted = "E".repeat(65_555);
+  for (const id of localJobs.keys()) insertJob(db, id, "running", { summary, encrypted, lease: at(60_000) });
+  insertJob(db, "fresh-foreign", "testing", { summary, encrypted, lease: at(60_000) });
+  insertJob(db, "resumable", "held", { summary, encrypted });
+
+  const materialized = [];
+  const prepare = db.prepare.bind(db);
+  db.prepare = (sql) => {
+    const statement = prepare(sql);
+    if (/^SELECT\b.*\bFROM\s+opencode_jobs\b/is.test(sql.trim())) {
+      const all = statement.all.bind(statement);
+      statement.all = (...args) => {
+        const rows = all(...args);
+        materialized.push(rows.map(row => ({ id: row.job_id, snapshot: Object.hasOwn(row, "record_json"),
+          ciphertext: Object.hasOwn(row, "request_encrypted") })));
+        return rows;
+      };
+    }
+    return statement;
+  };
+  const runtime = createQueueLeaseRuntime({
+    BRIDGE_INSTANCE_ID: "self", CONFIG: I.CONFIG, QUEUE_JOBS: localJobs, logEvent: () => {},
+    propagatePipelineTerminalInTransaction: () => {},
+  });
+  assert.deepEqual(runtime.reconcileStaleQueueRecords(db, clock), []);
+  assert.equal(materialized.flat().filter(row => row.ciphertext).length, 0);
+  assert.equal(materialized.flat().filter(row => row.snapshot).length, 0);
+
+  materialized.length = 0;
+  const orphans = Array.from({ length: 130 }, (_, i) => `orphan-${i}`);
+  for (const id of orphans) insertJob(db, id, "running");
+  assert.deepEqual(new Set(runtime.reconcileStaleQueueRecords(db, clock)), new Set(orphans));
+  assert.equal(materialized.flat().filter(row => row.ciphertext).length, 0);
+  const snapshots = materialized.map(rows => rows.filter(row => row.snapshot)).filter(rows => rows.length);
+  assert.ok(snapshots.length > 1);
+  assert.ok(snapshots.every(rows => rows.length <= 64));
+  assert.deepEqual(snapshots.flat().map(row => row.id).sort(), orphans.sort());
 });
 
 test("a lost response publishes the durable receipt and retry hook once", async t => {
@@ -147,10 +209,13 @@ test("a lost response publishes the durable receipt and retry hook once", async 
   assert.equal(JSON.parse(db.prepare("SELECT record_json FROM opencode_jobs").get().record_json).retryDecisionPendingAt, at(0));
 });
 
-test("recovery leaves a job renewed by another connection while the batch is in flight", async t => {
+test("recovery preserves heartbeat, takeover and cancellation committed while the batch is in flight", async t => {
   const { db } = await fixture(t, "recovery-renewed");
   insertJob(db, "racing", "running");
   insertJob(db, "abandoned", "running");
+  insertJob(db, "taken", "running");
+  insertJob(db, "cancelled", "running");
+  addLock(db, "taken", "takeover-lock", clock + 1_000_000, "new-owner");
   const file = db.prepare("PRAGMA database_list").all().find(row => row.name === "main").file;
   const runtime = createQueueLeaseRuntime({
     BRIDGE_INSTANCE_ID: "self", CONFIG: I.CONFIG, QUEUE_JOBS: new Map(), logEvent: () => {},
@@ -159,6 +224,9 @@ test("recovery leaves a job renewed by another connection while the batch is in 
       try {
         concurrent.prepare("UPDATE opencode_jobs SET heartbeat_at = ?, lease_expires_at = ? WHERE job_id='racing'")
           .run(at(10), at(60_000));
+        concurrent.exec("UPDATE opencode_jobs SET owner_generation='new-owner', revision=revision+1 WHERE job_id='taken'");
+        concurrent.prepare("UPDATE opencode_jobs SET cancellation_requested_at=?, revision=revision+1 WHERE job_id='cancelled'")
+          .run(at(10));
       } finally { concurrent.close(); }
       return core(flag, input);
     },
@@ -168,6 +236,14 @@ test("recovery leaves a job renewed by another connection while the batch is in 
   assert.equal(row.status, "running");
   assert.equal(row.revision, 9);
   assert.equal(row.lease_expires_at, at(60_000));
+  const taken = db.prepare("SELECT status, revision, owner_generation FROM opencode_jobs WHERE job_id='taken'").get();
+  assert.equal(taken.status, "running");
+  assert.equal(taken.revision, 10);
+  assert.equal(taken.owner_generation, "new-owner");
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM locks WHERE run_id='takeover-lock'").get().n, 1);
+  const cancelled = db.prepare("SELECT status, cancellation_requested_at FROM opencode_jobs WHERE job_id='cancelled'").get();
+  assert.equal(cancelled.status, "running");
+  assert.equal(cancelled.cancellation_requested_at, at(10));
 });
 
 test("a failed pipeline write rolls back the native transaction and leaves no acknowledgement", async t => {
