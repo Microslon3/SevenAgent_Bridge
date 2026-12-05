@@ -33,7 +33,8 @@ test("registry reconcile, reserve, state and list transactions", async t => {
   const root = await mkdtemp(path.join(tmpdir(), "bridge-registry-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dbPath = path.join(root, "state.sqlite");
-  await schema.applyStateSchema({ dbPath });
+  open(dbPath).close();
+  assert.deepEqual(await schema.applyStateSchema({ dbPath }), { ok: true });
   const now = "2026-01-01T00:00:00.000Z";
   const reconciled = await registry.reconcile({
     dbPath, cwd: "/repo", now,
@@ -61,7 +62,8 @@ test("registry reconciliation marks a vanished active row cleaned and capacity i
   const root = await mkdtemp(path.join(tmpdir(), "bridge-registry-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dbPath = path.join(root, "state.sqlite");
-  await schema.applyStateSchema({ dbPath });
+  open(dbPath).close();
+  assert.deepEqual(await schema.applyStateSchema({ dbPath }), { ok: true });
   const now = "2026-01-01T00:00:00.000Z";
   const db = open(dbPath);
   try {
@@ -83,7 +85,8 @@ test("registry recovers stale claims and releases only the matching owner", asyn
   const root = await mkdtemp(path.join(tmpdir(), "bridge-registry-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dbPath = path.join(root, "state.sqlite");
-  await schema.applyStateSchema({ dbPath });
+  open(dbPath).close();
+  assert.deepEqual(await schema.applyStateSchema({ dbPath }), { ok: true });
   const now = "2026-01-01T00:00:00.000Z";
   const db = open(dbPath);
   try {

@@ -45,7 +45,8 @@ test("direct-run start, finish and prune transactions persist the row", async t 
   const root = await mkdtemp(path.join(tmpdir(), "bridge-direct-runs-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dbPath = path.join(root, "state.sqlite");
-  await schema.applyStateSchema({ dbPath });
+  open(dbPath).close();
+  assert.deepEqual(await schema.applyStateSchema({ dbPath }), { ok: true });
   const started = await audit.start({ dbPath, record: startRecord("run-1"), maxRows: 10,
     retentionCutoffIso: cutoff, now, orphanRunIds: [] });
   assert.equal(started.ok, true);
@@ -68,7 +69,8 @@ test("direct-run prune abandons orphans, expires old rows and applies the cap", 
   const root = await mkdtemp(path.join(tmpdir(), "bridge-direct-runs-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dbPath = path.join(root, "state.sqlite");
-  await schema.applyStateSchema({ dbPath });
+  open(dbPath).close();
+  assert.deepEqual(await schema.applyStateSchema({ dbPath }), { ok: true });
   const db = open(dbPath);
   try {
     db.exec(`INSERT INTO opencode_direct_runs (run_id, project_key, status, started_at, agent, finished_at)
