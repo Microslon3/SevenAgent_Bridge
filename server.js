@@ -5412,6 +5412,7 @@ export const __selfTest = {
     fitJobResultText,
     queueResultFields,
     integrationTimingStorage,
+    simulateIntegrationPatchSnapshot,
     retainedWorktreeView,
     listRetainedWorktreeArtifacts,
     BRIDGE_INSTANCE_ID,

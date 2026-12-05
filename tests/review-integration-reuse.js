@@ -58,6 +58,26 @@ const artifact = (f) => database(f.cwd, db => db.prepare("SELECT * FROM worktree
 const cases = [];
 const test = (name, run) => cases.push({ name, run });
 
+test("forbidden paths and synthetic credentials stop preview before object evidence", async () => {
+  const f = await fixture();
+  const secret = "sk-proj-IntegrationFixtureSecret1234567890";
+  await writeFile(path.join(f.worktreePath, "a.txt"), `fixture ${secret}\n`);
+  const blocked = await I.integratePatchSerially({ ...f.options, dryRun: true, forbiddenEdits: ["a.txt"] });
+  assert.equal(blocked.ok, false);
+  assert.equal(Boolean(blocked.previewReceipt), false);
+  assert.equal(JSON.stringify(blocked).includes(secret), false);
+
+  const phases = {};
+  const flagged = await I.integrationTimingStorage.run(phases,
+    () => I.integratePatchSerially({ ...f.options, dryRun: true }));
+  assert.equal(flagged.errorType, "integration_preview_contains_sensitive_text");
+  assert.equal(flagged.previewReceipt, null);
+  assert.equal(flagged.patchPreview, "");
+  assert.equal(JSON.stringify(flagged).includes(secret), false);
+  assert.equal(phases.simulateObjects, undefined);
+  assert.equal(await readFile(path.join(f.cwd, "a.txt"), "utf8"), "original\n");
+});
+
 test("a fast target mismatch is rechecked with a fresh index before retaining the source", async () => {
   const expected = "a".repeat(64);
   const observations = [
