@@ -1412,8 +1412,13 @@ mod tests {
             normalize_lock_path_for_cwd("..", "C:/repo", CaseMode::Sensitive),
             ".."
         );
+        let (root, absolute) = if cfg!(windows) {
+            ("C:/repo", "C:/repo/src/a")
+        } else {
+            ("/repo", "/repo/src/a")
+        };
         assert_eq!(
-            normalize_lock_path_for_cwd("C:/repo/src/a", "C:/repo", CaseMode::Sensitive),
+            normalize_lock_path_for_cwd(absolute, root, CaseMode::Sensitive),
             "src/a"
         );
         assert_eq!(
