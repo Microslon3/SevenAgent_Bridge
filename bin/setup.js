@@ -414,6 +414,14 @@ async function runSetup(options, dependencies = {}) {
     await assertNoLinkedComponents(rustCore);
     if (!(await stat(rustCore)).isFile()) throw new Error("The Rust core must be a regular file.");
   }
+  const siblingWasm = rustCore ? path.join(path.dirname(rustCore), "redaction_wasm.wasm") : "";
+  const redactionWasm = String(baseEnv.CODEX_OPENCODE_REDACTION_WASM
+    || (siblingWasm && existsSync(siblingWasm) ? siblingWasm : "")).trim();
+  if (redactionWasm) {
+    if (!path.isAbsolute(redactionWasm)) throw new Error("CODEX_OPENCODE_REDACTION_WASM requires an absolute path.");
+    await assertNoLinkedComponents(redactionWasm);
+    if (!(await stat(redactionWasm)).isFile()) throw new Error("The redaction wasm must be a regular file.");
+  }
   if (projectMode) {
     await assertNoLinkedComponents(options.projectDir);
     const project = await stat(options.projectDir).catch(error => { if (error.code === "ENOENT" || error.code === "ENOTDIR") return null; throw error; });
@@ -488,6 +496,7 @@ async function runSetup(options, dependencies = {}) {
   const bridgeEnv = {
     ...(windowsProcessGuard ? { CODEX_OPENCODE_WINDOWS_PROCESS_GUARD: windowsProcessGuard } : {}),
     ...(rustCore ? { CODEX_OPENCODE_RUST_CORE: rustCore } : {}),
+    ...(redactionWasm ? { CODEX_OPENCODE_REDACTION_WASM: redactionWasm } : {}),
     ...(checked.commands?.openCodeMajor === "2" ? { CODEX_OPENCODE_CLI_MAJOR: "2" } : {}),
     ...(checked.commands?.opencode?.command && path.isAbsolute(checked.commands.opencode.command)
       && !checked.commands.opencode.args?.length ? { CODEX_OPENCODE_EXECUTABLE: checked.commands.opencode.command } : {}),

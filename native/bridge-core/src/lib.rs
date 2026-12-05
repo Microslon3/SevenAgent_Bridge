@@ -2,16 +2,30 @@
 
 #![forbid(unsafe_code)]
 
+pub mod direct_run_audit;
 pub mod git_patch;
+pub mod opencode_stream;
+pub mod path_scope;
+pub mod pipeline_store;
+pub mod provider_route;
 pub mod queue_heartbeat;
 mod queue_lease_sql;
 pub mod queue_ownership;
 pub mod queue_recovery;
 mod queue_recovery_pipeline;
+pub mod queue_requeue;
+pub mod queue_retry;
 mod queue_transaction;
+pub mod scope_contract;
+pub mod state_crypto;
+pub mod state_prune;
+pub mod state_schema;
 pub mod tools_catalog;
 pub mod validation_command;
 mod validation_git_args;
+pub mod worktree_files;
+pub mod worktree_policy;
+pub mod worktree_registry;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

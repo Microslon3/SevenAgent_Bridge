@@ -515,8 +515,11 @@ test("Q-001: an unfinished job, a pipeline child and an already requeued job are
   assert.ok(await waitFor(async () => (await durable(running.record.jobId))?.status === "failed"));
   // B-056: a queued job fails in the background, so its failed record is in the operations log.
   const { readOpsLog } = await import("../bin/ops-log.js");
-  const failedLine = readOpsLog(stateDir, { days: 1 }).lines.find((line) => line.event === "queue.job_failed" && line.jobId === running.record.jobId);
-  assert.ok(failedLine, "queue.job_failed is logged for the failed job");
+  let failedLine;
+  assert.ok(await waitFor(() => {
+    failedLine = readOpsLog(stateDir, { days: 1 }).lines.find((line) => line.event === "queue.job_failed" && line.jobId === running.record.jobId);
+    return Boolean(failedLine);
+  }), "queue.job_failed is logged for the failed job");
   assert.deepEqual([failedLine.level, failedLine.agent, failedLine.errorType], ["warn", "reviewer", "agent_timeout"]);
   assert.ok(failedLine.summary.length > 0);
 

@@ -258,7 +258,7 @@ test("a missing SQLite queue row still aborts its local owner", async () => {
   const record = memoryRecord();
   Object.assign(record, { status: "running", ownerInstanceId: I.BRIDGE_INSTANCE_ID, ownerGeneration: "fixture-generation", leaseExpiresAt: new Date(Date.now() + 1000).toISOString(), abortController: new AbortController() });
   I.QUEUE_JOBS.set(record.jobId, record);
-  I.heartbeatKnownQueueState();
+  await I.heartbeatKnownQueueState();
   assert.equal(record.abortController.signal.reason?.errorType, "queue_ownership_lost");
   assert.equal(record.queueOwnershipLost, true);
 });

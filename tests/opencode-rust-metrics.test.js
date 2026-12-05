@@ -40,6 +40,7 @@ test("the native helper matches event metrics and MCP-facing fields across 32 de
     runCommand: async (...args) => {
       nativeCalls++;
       assert.equal(args[0], rustCore);
+      if (args[1][0] === "--opencode-stream-v1") return runCommand(...args);
       assert.deepEqual(args[1], ["--opencode-metrics-v1"]);
       const result = await runCommand(...args);
       if (result.exitCode === 0 && JSON.parse(result.stdout).usage?.steps > 0) receivedNativeMetrics++;
@@ -75,7 +76,8 @@ test("the native helper matches event metrics and MCP-facing fields across 32 de
     assert.deepEqual(await native.inspectOpenCodeEventStreamWithNativeMetrics(stdout),
       js.inspectOpenCodeEventStream(stdout), "fixture " + seed);
   }
-  assert.equal(nativeCalls, fixtures.length);
+  // One stream inspection and one usage aggregation per fixture.
+  assert.equal(nativeCalls, fixtures.length * 2);
   assert.equal(receivedNativeMetrics, fixtures.length);
 });
 

@@ -21,6 +21,20 @@ enum Operation {
     QueueOwnership,
     QueueHeartbeat,
     QueueRecovery,
+    ProviderRoute,
+    PathScope,
+    ScopeContract,
+    QueueRetry,
+    OpenCodeStream,
+    QueueRequeue,
+    PipelineStore,
+    StateSchema,
+    StatePrune,
+    WorktreePolicy,
+    WorktreeRegistry,
+    DirectRunAudit,
+    StateCrypto,
+    WorktreeFiles,
 }
 
 impl Operation {
@@ -33,6 +47,20 @@ impl Operation {
             "--queue-ownership-v1" => Some(Self::QueueOwnership),
             "--queue-heartbeat-v1" => Some(Self::QueueHeartbeat),
             "--queue-recovery-v1" => Some(Self::QueueRecovery),
+            "--provider-route-v1" => Some(Self::ProviderRoute),
+            "--path-scope-v1" => Some(Self::PathScope),
+            "--scope-contract-v1" => Some(Self::ScopeContract),
+            "--queue-retry-v1" => Some(Self::QueueRetry),
+            "--opencode-stream-v1" => Some(Self::OpenCodeStream),
+            "--queue-requeue-v1" => Some(Self::QueueRequeue),
+            "--pipeline-store-v1" => Some(Self::PipelineStore),
+            "--state-schema-v1" => Some(Self::StateSchema),
+            "--state-prune-v1" => Some(Self::StatePrune),
+            "--worktree-policy-v1" => Some(Self::WorktreePolicy),
+            "--worktree-registry-v1" => Some(Self::WorktreeRegistry),
+            "--direct-run-audit-v1" => Some(Self::DirectRunAudit),
+            "--state-crypto-v1" => Some(Self::StateCrypto),
+            "--worktree-files-v1" => Some(Self::WorktreeFiles),
             _ => None,
         }
     }
@@ -46,6 +74,20 @@ impl Operation {
             9 => Some(Self::QueueOwnership),
             10 => Some(Self::QueueHeartbeat),
             11 => Some(Self::QueueRecovery),
+            12 => Some(Self::ProviderRoute),
+            13 => Some(Self::PathScope),
+            14 => Some(Self::ScopeContract),
+            15 => Some(Self::QueueRetry),
+            16 => Some(Self::OpenCodeStream),
+            17 => Some(Self::QueueRequeue),
+            18 => Some(Self::PipelineStore),
+            19 => Some(Self::StateSchema),
+            20 => Some(Self::StatePrune),
+            21 => Some(Self::WorktreePolicy),
+            22 => Some(Self::WorktreeRegistry),
+            23 => Some(Self::DirectRunAudit),
+            24 => Some(Self::StateCrypto),
+            25 => Some(Self::WorktreeFiles),
             _ => None,
         }
     }
@@ -86,6 +128,76 @@ impl Operation {
             Self::QueueHeartbeat => {
                 let request = serde_json::from_slice(input)?;
                 let outcome = bridge_core::queue_heartbeat::heartbeat_queue(request)?;
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::ProviderRoute => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::provider_route::handle(request);
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::PathScope => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::path_scope::handle(request);
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::ScopeContract => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::scope_contract::handle(request);
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::QueueRetry => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::queue_retry::handle(request);
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::OpenCodeStream => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::opencode_stream::inspect(request);
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::QueueRequeue => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::queue_requeue::handle(request);
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::PipelineStore => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::pipeline_store::handle(request);
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::StateSchema => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::state_schema::apply(request);
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::StatePrune => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::state_prune::prune(request);
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::WorktreePolicy => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::worktree_policy::handle(request);
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::WorktreeRegistry => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::worktree_registry::handle(request);
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::DirectRunAudit => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::direct_run_audit::handle(request);
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::StateCrypto => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::state_crypto::handle(request);
+                serde_json::to_writer(output, &outcome)?;
+            }
+            Self::WorktreeFiles => {
+                let request = serde_json::from_slice(input)?;
+                let outcome = bridge_core::worktree_files::handle(request);
                 serde_json::to_writer(output, &outcome)?;
             }
         }

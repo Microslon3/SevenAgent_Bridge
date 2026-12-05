@@ -303,7 +303,7 @@ test("L-2-F3-13: a heartbeat that reacquires a lapsed pre-execution lease clears
     assert.ok(record.ownerGeneration && ["held", "pending", "planned", "blocked"].includes(record.status), record.status);
     await withDb(async (db) => db.prepare("UPDATE opencode_jobs SET lease_expires_at='' WHERE job_id=?").run(record.jobId));
     record.queueOwnershipLost = true;
-    I.heartbeatKnownQueueState();
+    await I.heartbeatKnownQueueState();
     assert.equal(record.queueOwnershipLost, false);
     assert.ok(Date.parse(record.leaseExpiresAt) > Date.now());
   } finally {
