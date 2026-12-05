@@ -90,6 +90,8 @@ pub enum QueueRequeueRequest {
         db_path: String,
         job_id: String,
         attempted_revision: i64,
+        #[serde(default)]
+        observed_revision: Option<i64>,
         attempted_owner_generation: String,
         bridge_instance_id: String,
         defer_cancellation_envelope: bool,
@@ -369,6 +371,7 @@ pub fn handle(request: QueueRequeueRequest) -> Value {
             db_path,
             job_id,
             attempted_revision,
+            observed_revision,
             attempted_owner_generation,
             bridge_instance_id,
             defer_cancellation_envelope,
@@ -384,6 +387,7 @@ pub fn handle(request: QueueRequeueRequest) -> Value {
             &TerminalExpectation {
                 job_id: &job_id,
                 attempted_revision,
+                observed_revision,
                 attempted_owner_generation: &attempted_owner_generation,
                 bridge_instance_id: &bridge_instance_id,
                 defer_cancellation_envelope,
@@ -438,7 +442,7 @@ fn unavailable(error: impl std::fmt::Display) -> Value {
 }
 
 fn open_db(path: &str) -> rusqlite::Result<Connection> {
-    let db = Connection::open(path)?;
+    let db = crate::state_database::open_existing(path)?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.pragma_update(None, "foreign_keys", "ON")?;
     db.pragma_update(None, "synchronous", "FULL")?;
@@ -1003,6 +1007,7 @@ fn commit_update(
 struct TerminalExpectation<'a> {
     job_id: &'a str,
     attempted_revision: i64,
+    observed_revision: Option<i64>,
     attempted_owner_generation: &'a str,
     bridge_instance_id: &'a str,
     defer_cancellation_envelope: bool,
@@ -1211,6 +1216,13 @@ fn commit_terminal(
         tx.rollback()?;
         return Ok(json!({ "ok": true, "outcome": "lost", "current": Value::Null }));
     };
+    if expectation
+        .observed_revision
+        .is_some_and(|revision| current.revision != revision)
+    {
+        tx.rollback()?;
+        return Ok(json!({ "ok": true, "outcome": "refresh" }));
+    }
 
     let pre_exec_owner = terminal_owner_matches(
         &current,
@@ -1444,6 +1456,7 @@ struct PipelineAuthority {
     owner_generation: String,
     expected_child_count: i64,
     batch_state: String,
+    details_encrypted: Option<String>,
 }
 
 fn activate_pipeline_batch(
@@ -1474,6 +1487,48 @@ fn activate_pipeline_batch_inner(
 ) -> rusqlite::Result<Value> {
     let mut db = open_db(db_path)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let authoritative: Option<PipelineAuthority> = tx
+        .query_row(
+            "SELECT status, revision, owner_instance_id, owner_generation, expected_child_count, batch_state, details_encrypted
+             FROM opencode_pipelines WHERE pipeline_id = ?1",
+            [expectation.pipeline_id],
+            |row| {
+                Ok(PipelineAuthority {
+                    status: row.get(0)?,
+                    revision: row.get(1)?,
+                    owner_instance_id: row.get(2)?,
+                    owner_generation: row.get(3)?,
+                    expected_child_count: row.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                    batch_state: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                    details_encrypted: row.get(6)?,
+                })
+            },
+        )
+        .optional()?;
+    let expected_ids: Vec<&str> = children.iter().map(|child| child.job_id.as_str()).collect();
+    if authoritative.as_ref().is_some_and(|authority| {
+        authority.status == "running"
+            && authority.batch_state == "released"
+            && authority.revision == candidate.revision
+            && authority.owner_instance_id == expectation.bridge_instance_id
+            && authority.owner_generation == expectation.owner_generation
+            && authority.expected_child_count == candidate.expected_child_count
+            && authority.details_encrypted.as_deref() == Some(candidate.details_encrypted.as_str())
+    }) {
+        let mut query = tx.prepare(
+            "SELECT job_id FROM opencode_pipeline_children WHERE pipeline_id = ?1 ORDER BY ordinal",
+        )?;
+        let ids = query
+            .query_map([expectation.pipeline_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if ids
+            .iter()
+            .map(String::as_str)
+            .eq(expected_ids.iter().copied())
+        {
+            return Ok(json!({ "ok": true, "queueJobIds": expected_ids }));
+        }
+    }
     let used_bytes = state_used_bytes(&tx)?;
     let projected_bytes = used_bytes + expectation.incoming_bytes.max(0);
     if projected_bytes >= expectation.max_bytes {
@@ -1485,23 +1540,6 @@ fn activate_pipeline_batch_inner(
             "projectedBytes": projected_bytes,
         }));
     }
-    let authoritative: Option<PipelineAuthority> = tx
-        .query_row(
-            "SELECT status, revision, owner_instance_id, owner_generation, expected_child_count, batch_state
-             FROM opencode_pipelines WHERE pipeline_id = ?1",
-            [expectation.pipeline_id],
-            |row| {
-                Ok(PipelineAuthority {
-                    status: row.get(0)?,
-                    revision: row.get(1)?,
-                    owner_instance_id: row.get(2)?,
-                    owner_generation: row.get(3)?,
-                    expected_child_count: row.get::<_, Option<i64>>(4)?.unwrap_or(0),
-                    batch_state: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                })
-            },
-        )
-        .optional()?;
     let existing_children: i64 = tx.query_row(
         "SELECT COUNT(*) FROM opencode_pipeline_children WHERE pipeline_id = ?1",
         [expectation.pipeline_id],
@@ -1632,7 +1670,7 @@ fn activate_pipeline_batch_inner(
     tx.commit()?;
     Ok(json!({
         "ok": true,
-        "queueJobIds": children.iter().map(|child| child.job_id.clone()).collect::<Vec<_>>(),
+        "queueJobIds": expected_ids,
     }))
 }
 
@@ -1640,14 +1678,9 @@ fn activate_pipeline_batch_inner(
 mod tests {
     use super::*;
     use rusqlite::Connection;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn fixture() -> (String, Connection) {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("bridge-requeue-{suffix}.sqlite"));
+        let path = crate::test_paths::unique_temp_path("bridge-requeue", ".sqlite");
         let path_string = path.to_string_lossy().into_owned();
         let db = Connection::open(&path_string).unwrap();
         db.execute_batch(
@@ -1660,11 +1693,7 @@ mod tests {
     }
 
     fn admission_fixture() -> (String, Connection) {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("bridge-admission-{suffix}.sqlite"));
+        let path = crate::test_paths::unique_temp_path("bridge-admission", ".sqlite");
         let path_string = path.to_string_lossy().into_owned();
         let db = Connection::open(&path_string).unwrap();
         db.execute_batch(
@@ -1753,6 +1782,7 @@ mod tests {
         TerminalExpectation {
             job_id: "job",
             attempted_revision,
+            observed_revision: None,
             attempted_owner_generation: "gen",
             bridge_instance_id: "bridge",
             defer_cancellation_envelope: defer,
@@ -2319,7 +2349,7 @@ mod tests {
         assert_eq!(pipeline, ("running".into(), 4, 2));
         let replay =
             activate_pipeline_batch(&path, &expectation, &candidate, &[child(1), child(2)]);
-        assert_eq!(replay["errorType"], "pipeline_concurrent_update");
+        assert_eq!(replay, activated);
         let capacity = activate_pipeline_batch(
             &path,
             &PipelineBatchExpectation {

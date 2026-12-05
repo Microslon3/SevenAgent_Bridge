@@ -39,7 +39,7 @@ pub fn prune(request: StatePruneRequest) -> Value {
 }
 
 fn open_db(path: &str) -> rusqlite::Result<Connection> {
-    let db = Connection::open(path)?;
+    let db = crate::state_database::open_existing(path)?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.pragma_update(None, "foreign_keys", "ON")?;
     db.pragma_update(None, "synchronous", "FULL")?;
@@ -261,14 +261,9 @@ fn prune_inner(request: &StatePruneRequest) -> rusqlite::Result<Value> {
 mod tests {
     use super::*;
     use rusqlite::Connection;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn fixture() -> (String, Connection) {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("bridge-prune-{suffix}.sqlite"));
+        let path = crate::test_paths::unique_temp_path("bridge-prune", ".sqlite");
         let path_string = path.to_string_lossy().into_owned();
         let db = Connection::open(&path_string).unwrap();
         db.execute_batch(

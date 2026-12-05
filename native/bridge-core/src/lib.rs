@@ -18,8 +18,11 @@ pub mod queue_retry;
 mod queue_transaction;
 pub mod scope_contract;
 pub mod state_crypto;
+mod state_database;
 pub mod state_prune;
 pub mod state_schema;
+#[cfg(test)]
+mod test_paths;
 pub mod tools_catalog;
 pub mod validation_command;
 mod validation_git_args;

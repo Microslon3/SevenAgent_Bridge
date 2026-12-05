@@ -104,8 +104,11 @@ test("native pipeline activation inserts and releases all children atomically", 
     assert.equal(pipeline.queue_mode, "sqlite");
   } finally { db.close(); }
 
-  const again = await native.activatePipelineBatch(request(dbPath, children));
-  assert.deepEqual(again, { ok: false, errorType: "pipeline_concurrent_update",
+  // Replay the original activation as if the first response was lost.
+  const again = await native.activatePipelineBatch(request(dbPath, children, { maxBytes: 1 }));
+  assert.deepEqual(again, outcome);
+  const unrelated = await native.activatePipelineBatch(request(dbPath, children.toReversed()));
+  assert.deepEqual(unrelated, { ok: false, errorType: "pipeline_concurrent_update",
     error: "Pipeline activation ownership or revision changed before the atomic batch transaction." });
 });
 

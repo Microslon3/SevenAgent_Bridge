@@ -21,7 +21,10 @@ fn main() {
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let root: PathBuf = std::env::temp_dir().join(format!("bridge-prune-bench-{suffix}"));
+    let root: PathBuf = std::env::temp_dir()
+        .canonicalize()
+        .expect("canonical temp dir")
+        .join(format!("bridge-prune-bench-{suffix}"));
     fs::create_dir_all(&root).expect("temp dir");
     let mut db_paths = Vec::new();
     for index in 0..iterations {

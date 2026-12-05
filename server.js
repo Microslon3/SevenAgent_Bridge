@@ -357,6 +357,7 @@ const {
   recordMatchesProject,
   effectiveBridgeStateDirectory,
   stateDbPath,
+  nativeStateDbPath,
   resolveProjectStateRoot,
   withProjectRootCache,
   resolveProjectGitRoot,
@@ -2968,7 +2969,7 @@ const { attachRetainedWorktree, claimRetainedWorktree, releaseRetainedWorktreeCl
   worktreePolicyNative,
   worktreeRegistryNative,
   worktreeFilesNative,
-  stateDbPath,
+  nativeStateDbPath: runBridgeNativeCore ? nativeStateDbPath : null,
 });
 
 const { captureIntegrationSourceProof, inspectWorktreeSourceIdentity, markUntrackedFilesForDiff, forceAddedIgnoredSourceFiles, ignoredIntegrationSourceFiles, streamGitReadOnlyOutputSha256, captureGitIndexIdentity, seedIndexFromRealIndex, createPatchFromWorkingTree, collectIntegrationPatch, collectIntegrationPatchUntimed, INTEGRATION_BATCH_MAX_ITEMS, INTEGRATION_BATCH_COLLECT_CONCURRENCY, collectIntegrationBatchPatch, writeTemporaryPatchFile, checkPatchApplies, applyPatchFile, applyPatchFileUntimed, simulateIntegrationPatchSnapshot, simulateIntegrationPatchSnapshotUntimed, gitIndexPathSnapshot, isolatedIndexPreservationEvidence, integrationTimingStorage, integrationTimed, INTEGRATION_PHASE_LABELS, formatIntegrationTimings, captureIntegrationTargetState, captureIntegrationTargetStateUntimed, GIT_OBJECT_ID_PATTERN, integrationHeadEntries, capturePatchedPathsState, integrationTargetMovementEvidence, formatIntegrationTargetMove, readOnlyHeadMove, formatReadOnlyHeadMove, captureGitHead } = createIntegrationPatchRuntime({ worktreeArtifactStatus, CONFIG, buildTrustedGitEnv, buildValidationEnv, changedFileValidationErrorType, exactIntegrationFileSnapshot, execFileAsync, expandIgnoredDirectoryEntries, gitChangedFileSnapshotParts, gitEolRecordsFromOutput, ignoredEntryIsRegenerable, inspectRepositoryGitControlSurface, integrationWorktreeRules, logEvent, nowMs, removeRollbackLeaf, runCommand, runGitReadOnlyCommand, safeRollbackParent, snapshotIdentitySha256, snapshotMismatches, splitNulSeparated, transientGitIndexReadError, trustedGitArgs, validateChangedFilesForPlan });
@@ -3110,7 +3111,7 @@ async function migrateLegacyEncryptedState(db, dbPath) {
 
 const { directRunAuditStore, abortSignalErrorType, combineAbortSignals, validateDelegationPlanInputs, findActiveLockConflict, prepareDelegationJobs, formatDelegationPlanJob } = registerLockAndStatusTools({ externalRunnerSelection, withProjectRootCache, providerSlotWaitStorage, attestationCacheStatus, attachRetainedWorktree, continueWorktreeJobError: (...args) => continueWorktreeJobError(...args), BRIDGE_INSTANCE_ID, BRIDGE_PROCESS_STARTED_AT, BRIDGE_RUNTIME_DIR, BRIDGE_SOURCE_SHA256, CONFIG, DEFAULT_LOCK_TTL_MS, DEFAULT_SUBAGENT_PROXY_AGENT, GLOBALLY_REQUIRED_MANAGED_AGENTS, GLOBAL_BRIDGE_STATE_DIR, MAX_LOCK_TTL_MS, MCP_CONTRACTOR_ORCHESTRATOR_AGENT, MCP_ORCHESTRATOR_AGENT, MCP_SANITIZED_READER_AGENT, OPENCODE_AGENT_DIR, OPENCODE_EXE, OPENCODE_SKILL_DIR, QUEUE_JOBS, VALIDATION_PREFLIGHT_FIX, acquireHardLock, agentIdleTimeoutStatusLine, agentMetadataPolicyOptions, allowlistedModelOverride, applyModelOverrideToMetadata, assessQueuePlan, attestContractorNestedAgents, availableAgentLabels, bridgeSourceFreshness, bridgeSourceFreshnessLines, clearAttestationCache, closeDb, commandShape, compactQueueJobLines: (...args) => compactQueueJobLines(...args), conflictPathsFromConflict, conflictsWithActiveLock, contractorAuthorizationToken: (...args) => contractorAuthorizationToken(...args), decryptIntegrationJournalBytes, describeConcurrencyLimits, diagnoseJobView: (...args) => diagnoseJobView(...args), dirtyCheckpointDetails, directExecutionLockConflictDetails: (...args) => directExecutionLockConflictDetails(...args), effectiveContractorAuthorizationSha256: (...args) => effectiveContractorAuthorizationSha256(...args), effectiveQueueMode, effectiveQueueWriteConflictPolicy, effectiveReadOnlyMetadataError, encryptIntegrationJournalBytes, enqueueQueueJob, executeOpenCodeJob: (...args) => executeOpenCodeJob(...args), prepareOpenCodeJob: (...args) => prepareOpenCodeJob(...args), shouldUseWorktree, formatAgentLockList, formatLockExpiry, formatRejectedExecution, hardLockPathsForPlan, integrationJournalDiagnosis, jobAgentRuntime: (...args) => jobAgentRuntime(...args), jobInputShape, listAvailableAgents, listLocks, listPersistedPipelineRecords: (...args) => listPersistedPipelineRecords(...args), queryPersistedPipelineRecords: (...args) => queryPersistedPipelineRecords(...args), listPersistedQueueRecords: (...args) => listPersistedQueueRecords(...args), queryPersistedQueueRecords: (...args) => queryPersistedQueueRecords(...args), listRetainedWorktreeArtifacts: (...args) => listRetainedWorktreeArtifacts(...args), makeQueueJobId, managedSkillSourceEvidence, normalizeJobCwd, nowMs, openLockDb, parallelBatchCapacityError: (...args) => parallelBatchCapacityError(...args), parallelProviderKeys: (...args) => parallelProviderKeys(...args), pipelineOwnedByThisInstance: (...args) => pipelineOwnedByThisInstance(...args), providerCapacitySnapshot, queueAgentActivity, queueCapacityReport, queueMemoryGate, queueMemoryStatusLines, queueMemoryWaitingJobs, queueOnlyOptionsError: (...args) => queueOnlyOptionsError(...args), queueRecordSnapshot: (...args) => queueRecordSnapshot(...args), readAgentDebugMetadata, readOnlyRoutingPolicyError: (...args) => readOnlyRoutingPolicyError(...args), recordMatchesProject, refreshRuntimeConcurrency, releaseHardLock, reservedLockAgentError, resolveProjectStateRoot, retainedWorktreeView: (...args) => retainedWorktreeView(...args), runCommand, safeOpenCodeCommand, sanitizedAgentMetadataError, sanitizedDiscoveryContext: (...args) => sanitizedDiscoveryContext(...args), sanitizedRoutingPolicyError, sanitizedWorkspaceSchema, server, summarizeStderr, timeoutForAgent, userAuthorizedOrchestrator: (...args) => userAuthorizedOrchestrator(...args), validateParallelWritePlan: (...args) => validateParallelWritePlan(...args), validateSingleLockPlan: (...args) => validateSingleLockPlan(...args), validationCommandPreflightError, verifyExternalPluginPolicy, verifyJobWorkspaceReadiness, verifySanitizedJobsBeforeDiscovery: (...args) => verifySanitizedJobsBeforeDiscovery(...args), verifySanitizedWorkspace, externalRunnerStatusLines: (...args) => externalRunnerStatusLines(...args), directRunAuditNative });
 
-const { listRetainedWorktreeArtifacts, QUEUE_JOB_RUNNING_STATUSES, retainedWorktreeView, directRunView, diagnoseJobView, ESSENTIAL_QUEUE_JOB_FIELDS, essentialQueueJobView, queueTimedOutWriterNote, compactQueueJobLines, formatToolRefusal, formatConcurrencyChange } = registerJobTools({ releaseFinishedQueueDetails: (record) => releaseFinishedQueueDetails(record), providerSlotWaitingJobs, BRIDGE_INSTANCE_ID, CONFIG, MAX_GLOBAL_WORKER_LIMIT, MAX_RUNTIME_CONCURRENCY_LIMIT, QUEUE_JOBS, RETAINED_WORKTREE_STATUSES, assessQueuePlan, authoritativeQueueRecord: (...args) => authoritativeQueueRecord(...args), cancelPersistedQueueJob: (...args) => cancelPersistedQueueJob(...args), closeDb, describeConcurrencyLimits, directRunAuditStore, effectiveBridgeStateDirectory, effectiveQueueMode, formatIdleDuration, formatOpenCodeUsage, logEvent, nowMs, openLockDb, openQueueReadDb, pauseProvider, persistQueueRecord: (...args) => persistQueueRecord(...args), processIsAlive, queueAgentActivity, queueRecordSnapshot: (...args) => queueRecordSnapshot(...args), queueRunStage, readPersistedQueueRecord: (...args) => readPersistedQueueRecord(...args), reconcileParentPipelineAfterQueueTerminal: (...args) => reconcileParentPipelineAfterQueueTerminal(...args), recoverStaleQueueRecords, recordMatchesProject, requeueQueueJob: (...args) => requeueQueueJob(...args), resolveProjectStateRoot, resumeProvider, scheduleQueue: (...args) => scheduleQueue(...args), server, setRuntimeConcurrency, timedOutWriterNote, worktreeRegistryNative, stateDbPath });
+const { listRetainedWorktreeArtifacts, QUEUE_JOB_RUNNING_STATUSES, retainedWorktreeView, directRunView, diagnoseJobView, ESSENTIAL_QUEUE_JOB_FIELDS, essentialQueueJobView, queueTimedOutWriterNote, compactQueueJobLines, formatToolRefusal, formatConcurrencyChange } = registerJobTools({ releaseFinishedQueueDetails: (record) => releaseFinishedQueueDetails(record), providerSlotWaitingJobs, BRIDGE_INSTANCE_ID, CONFIG, MAX_GLOBAL_WORKER_LIMIT, MAX_RUNTIME_CONCURRENCY_LIMIT, QUEUE_JOBS, RETAINED_WORKTREE_STATUSES, assessQueuePlan, authoritativeQueueRecord: (...args) => authoritativeQueueRecord(...args), cancelPersistedQueueJob: (...args) => cancelPersistedQueueJob(...args), closeDb, describeConcurrencyLimits, directRunAuditStore, effectiveBridgeStateDirectory, effectiveQueueMode, formatIdleDuration, formatOpenCodeUsage, logEvent, nowMs, openLockDb, openQueueReadDb, pauseProvider, persistQueueRecord: (...args) => persistQueueRecord(...args), processIsAlive, queueAgentActivity, queueRecordSnapshot: (...args) => queueRecordSnapshot(...args), queueRunStage, readPersistedQueueRecord: (...args) => readPersistedQueueRecord(...args), reconcileParentPipelineAfterQueueTerminal: (...args) => reconcileParentPipelineAfterQueueTerminal(...args), recoverStaleQueueRecords, recordMatchesProject, requeueQueueJob: (...args) => requeueQueueJob(...args), resolveProjectStateRoot, resumeProvider, scheduleQueue: (...args) => scheduleQueue(...args), server, setRuntimeConcurrency, timedOutWriterNote, worktreeRegistryNative, nativeStateDbPath: runBridgeNativeCore ? nativeStateDbPath : null });
 
 registerPipelineTools({ INTEGRATION_QUARANTINE_RESOLUTION_MODES, OPERATOR_CLI_ENV, PIPELINE_RUNS, VALIDATION_PREFLIGHT_FIX, activatePipelineBatch, authoritativePipelineRecord: (...args) => authoritativePipelineRecord(...args), claimPersistedPipeline: (...args) => claimPersistedPipeline(...args), createPipelinePlan: (...args) => createPipelinePlan(...args), createPipelinePlanAsync: (...args) => createPipelinePlanAsync(...args), effectiveQueueMode, enqueueQueueJob, finalizePipelineRecord: (...args) => finalizePipelineRecord(...args), formatIntegrationQuarantineResolution, formatRejectedExecution, listPersistedPipelineRecords: (...args) => listPersistedPipelineRecords(...args), loadProjectAgentPolicy, normalizeJobCwd, persistPipelineRecord: (...args) => persistPipelineRecord(...args), pipelineOwnedByThisInstance: (...args) => pipelineOwnedByThisInstance(...args), pipelineOwnerRejection: (...args) => pipelineOwnerRejection(...args), readPersistedPipelineChildren: (...args) => readPersistedPipelineChildren(...args), recordMatchesProject, refreshPipelineRecord: (...args) => refreshPipelineRecord(...args), resolveIntegrationQuarantine, resolveProjectStateRoot, sanitizedWorkspaceSchema, scheduleQueue: (...args) => scheduleQueue(...args), server, updatePipelineRecord: (...args) => updatePipelineRecord(...args), validationCommandPreflightError, verifySanitizedWorkspace });
 
@@ -3203,7 +3204,7 @@ const {
   getQueueCancellationTestHook: () => queueCancellationTestHook,
   getQueuePersistTestHook: () => queuePersistTestHook,
   queueAdmissionNative: queueRequeueNative,
-  stateDbPath,
+  nativeStateDbPath: runBridgeNativeCore ? nativeStateDbPath : null,
 });
 
 
@@ -3831,10 +3832,22 @@ async function activatePipelineBatch(record, preparedRecords) {
       child.heartbeatAt = commitAt;
       child.leaseExpiresAt = commitLeaseExpiresAt;
     }
+    const publishActivation = () => {
+      Object.assign(record, candidate);
+      for (const child of preparedRecords) {
+        child.status = "pending";
+        child.revision = 1;
+        QUEUE_JOBS.set(child.jobId, child);
+      }
+      PIPELINE_RUNS.set(record.pipelineId, record);
+      return { ok: true, record, queueJobIds };
+    };
     let nativeBatch;
+    let activationDbPath;
     try {
-      nativeBatch = await queueRequeueNative?.activatePipelineBatch({
-        dbPath: stateDbPath(record.cwd),
+      activationDbPath = runBridgeNativeCore ? await nativeStateDbPath(record.cwd) : null;
+      if (activationDbPath) nativeBatch = await queueRequeueNative?.activatePipelineBatch({
+        dbPath: activationDbPath,
         bridgeInstanceId: BRIDGE_INSTANCE_ID,
         pipelineId: record.pipelineId,
         expectedRevision,
@@ -3869,14 +3882,7 @@ async function activatePipelineBatch(record, preparedRecords) {
     } catch { nativeBatch = undefined; }
     if (nativeBatch) {
       if (!nativeBatch.ok) return nativeBatch;
-      Object.assign(record, candidate);
-      for (const child of preparedRecords) {
-        child.status = "pending";
-        child.revision = 1;
-        QUEUE_JOBS.set(child.jobId, child);
-      }
-      PIPELINE_RUNS.set(record.pipelineId, record);
-      return { ok: true, record, queueJobIds };
+      return publishActivation();
     }
 
     const db = await openLockDb(record.cwd);
@@ -3884,6 +3890,22 @@ async function activatePipelineBatch(record, preparedRecords) {
     try {
       db.exec("BEGIN IMMEDIATE");
       transactionOpen = true;
+      if (activationDbPath && db.prepare(`
+        SELECT 1 FROM opencode_pipelines
+        WHERE pipeline_id = ? AND status = 'running' AND revision = ? AND batch_state = 'released'
+          AND owner_instance_id = ? AND owner_generation = ? AND details_encrypted = ? AND expected_child_count = ?
+      `).get(candidate.pipelineId, candidate.revision, BRIDGE_INSTANCE_ID, record.ownerGeneration || "",
+        candidate.detailsEncrypted, queueJobIds.length)) {
+        const committedChildren = db.prepare(`
+          SELECT job_id FROM opencode_pipeline_children WHERE pipeline_id = ? ORDER BY ordinal
+        `).all(candidate.pipelineId);
+        if (committedChildren.length === queueJobIds.length
+          && committedChildren.every((child, index) => child.job_id === queueJobIds[index])) {
+          db.exec("COMMIT");
+          transactionOpen = false;
+          return publishActivation();
+        }
+      }
       const commitAt = new Date().toISOString();
       const commitLeaseExpiresAt = new Date(Date.now() + CONFIG.queueLeaseMs).toISOString();
       candidate.updatedAt = commitAt;
@@ -4005,14 +4027,7 @@ async function activatePipelineBatch(record, preparedRecords) {
       db.exec("COMMIT");
       transactionOpen = false;
 
-      Object.assign(record, candidate);
-      for (const child of preparedRecords) {
-        child.status = "pending";
-        child.revision = 1;
-        QUEUE_JOBS.set(child.jobId, child);
-      }
-      PIPELINE_RUNS.set(record.pipelineId, record);
-      return { ok: true, record, queueJobIds };
+      return publishActivation();
     } catch (error) {
       if (transactionOpen) {
         try { db.exec("ROLLBACK"); } catch { /* Preserve the activation error. */ }
@@ -4167,7 +4182,7 @@ const {
   enqueueQueueJob,
   queueRetryNative,
   queueRequeueNative,
-  stateDbPath,
+  nativeStateDbPath: runBridgeNativeCore ? nativeStateDbPath : null,
   worktreePolicyNative,
   MCP_SANITIZED_READER_AGENT,
 });
@@ -4192,7 +4207,7 @@ function nextQueueScheduleDelay(records, hasCapacity, progressed = true, now = D
 
 const { pauseWaitCheckedAt, pauseWaitCandidates, releaseResumedPauseWaits, queueWakeAt, queueSchedulerRunning, queueScheduleRequested, scheduleQueue } = createQueueSchedulerRuntime({ CONFIG, INTEGRATION_RECOVERY_BLOCKED_ROOTS, QUEUE_JOBS, activeProviderPauses, allowlistedModelOverride, effectiveQueueMode, effectiveQueueWriteConflictPolicy, findQueueWriteConflict, holdQueueForMemory, logEvent, modelPauseKeyForMetadata, nextQueueScheduleDelay, parseModelAllowlistEntry, providerKeyForMetadata, quotaGroupProviderKeys, queueDrainRequested, queueMemoryGate, queueRecordOwnedElsewhere, refreshRuntimeConcurrency, releaseQueueMemoryHold, runningQueueRecords, startQueueRecord, updateQueueRecordDurable, updateQueueRecordDurableReacquiringLease, queueRetryNative });
 
-const { makePipelineId, pipelinePrivateDetails, pipelineRecordDurableSummary, encryptPipelinePrivateDetails, decryptPipelinePrivateDetails, pipelineOwnedByThisInstance, claimPersistedPipeline, pipelineOwnerRejection, enqueuePipelinePersistence, writePipelineRecordSnapshot, persistPipelineRecord, PIPELINE_INTEGRATION_CLOSED_STATUSES, updatePipelineRecord, reconcilePipelineIntegrationOperationStates, readPersistedPipelineRecord, listPersistedPipelineRecords, queryPersistedPipelineRecords, authoritativePipelineRecord, readPersistedPipelineChildren, pipelineJobStatus, mergePipelineIntegrationQueue, refreshPipelineRecord, reconcileParentPipelineAfterQueueTerminal, trackedTargetStateSha256 } = createPipelineStoreRuntime({ BRIDGE_INSTANCE_ID, CONFIG, PIPELINE_PERSISTENCE_CHAINS, PIPELINE_RUNS, QUEUE_JOBS, closeDb, decryptIntegrationJournalBytes, decryptQueueRequest, effectiveQueueMode, encryptIntegrationJournalBytes, encryptQueueRequest, formatRejectedExecution, getPipelinePersistenceTestHook: () => pipelinePersistenceTestHook, logEvent, openLockDb, persistedQueueRecordFromRow, queueRecordSnapshot, readIntegrationOperationSummary, readPersistedQueueRecord, recordMatchesProject, safeNamePart, stateCapacityError, pipelineStoreNative, stateDbPath });
+const { makePipelineId, pipelinePrivateDetails, pipelineRecordDurableSummary, encryptPipelinePrivateDetails, decryptPipelinePrivateDetails, pipelineOwnedByThisInstance, claimPersistedPipeline, pipelineOwnerRejection, enqueuePipelinePersistence, writePipelineRecordSnapshot, persistPipelineRecord, PIPELINE_INTEGRATION_CLOSED_STATUSES, updatePipelineRecord, reconcilePipelineIntegrationOperationStates, readPersistedPipelineRecord, listPersistedPipelineRecords, queryPersistedPipelineRecords, authoritativePipelineRecord, readPersistedPipelineChildren, pipelineJobStatus, mergePipelineIntegrationQueue, refreshPipelineRecord, reconcileParentPipelineAfterQueueTerminal, trackedTargetStateSha256 } = createPipelineStoreRuntime({ BRIDGE_INSTANCE_ID, CONFIG, PIPELINE_PERSISTENCE_CHAINS, PIPELINE_RUNS, QUEUE_JOBS, closeDb, decryptIntegrationJournalBytes, decryptQueueRequest, effectiveQueueMode, encryptIntegrationJournalBytes, encryptQueueRequest, formatRejectedExecution, getPipelinePersistenceTestHook: () => pipelinePersistenceTestHook, logEvent, openLockDb, persistedQueueRecordFromRow, queueRecordSnapshot, readIntegrationOperationSummary, readPersistedQueueRecord, recordMatchesProject, safeNamePart, stateCapacityError, pipelineStoreNative, nativeStateDbPath: runBridgeNativeCore ? nativeStateDbPath : null });
 
 const { formatIntegrationBatchSummary } = registerIntegrationTools({ INTEGRATION_BATCH_MAX_ITEMS, PIPELINE_INTEGRATION_CLOSED_STATUSES, PIPELINE_RUNS, authoritativePipelineRecord, claimPersistedPipeline, formatIntegrationTargetMove, formatIntegrationTimings, formatRejectedExecution, integratePatchSerially, integrationTimingStorage, isBridgeGeneratedWorktree, loadProjectAgentPolicy, nowMs, pipelineOwnedByThisInstance, pipelineOwnerRejection, reconcilePipelineIntegrationOperationStates, refreshPipelineRecord, resolveProjectStateRoot, server, updatePipelineRecord });
 

@@ -69,7 +69,7 @@ function runtime({ dbPath, adapter = null, maxBytes = 2_000_000_000 }) {
     getQueueCancellationTestHook: () => null,
     getQueuePersistTestHook: () => null,
     queueAdmissionNative: adapter,
-    stateDbPath: () => dbPath,
+    nativeStateDbPath: () => dbPath,
   });
 }
 

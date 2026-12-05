@@ -9,7 +9,7 @@ import { scopeContractSchema, MAX_AGENT_TIMEOUT_MS } from "../../lib/scope-contr
 export function retryFixture({ summary = {}, maxAttempts = 3, failMark = false, receiptFault = "", resolveRoot, logEvent = () => {},
   models = [], modelRequirement, pauses = new Map(), storedRequest = {}, status = "failed", cancellationRequestedAt = "",
   requestEncrypted = "opaque", decryptError = null, admissionResult = null, afterAdmission = () => {}, dbFile = "",
-  queueRequeueNative = null, stateDbPath = null } = {}) {
+  queueRequeueNative = null, nativeStateDbPath = null } = {}) {
   const db = new DatabaseSync(dbFile || ":memory:");
   db.exec(`CREATE TABLE opencode_jobs (job_id TEXT PRIMARY KEY, cwd TEXT, status TEXT,
     revision INTEGER, idempotency_key TEXT, request_encrypted TEXT, record_json TEXT,
@@ -55,7 +55,7 @@ export function retryFixture({ summary = {}, maxAttempts = 3, failMark = false, 
     },
     parseModelAllowlistEntry: policy.parseModelAllowlistEntry, allowlistedModelOverride: policy.allowlistedModelOverride,
     activeModelOverrideAllowlist: () => models,
-    queueRequeueNative, stateDbPath,
+    queueRequeueNative, nativeStateDbPath,
     recordMatchesProject: ({ cwd }, root) => cwd === root, activeProviderPauses: async () => new Map(pauses),
     providerKeyForMetadata: ({ provider }) => provider,
     modelPauseKeyForMetadata: ({ provider, model }) => `${provider}/${model}`,

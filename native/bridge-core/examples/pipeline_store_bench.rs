@@ -20,7 +20,10 @@ fn main() {
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let root: PathBuf = std::env::temp_dir().join(format!("bridge-pipeline-store-bench-{suffix}"));
+    let root: PathBuf = std::env::temp_dir()
+        .canonicalize()
+        .expect("canonical temp dir")
+        .join(format!("bridge-pipeline-store-bench-{suffix}"));
     fs::create_dir_all(&root).expect("temp dir");
     let db_path = root.join("state.sqlite");
     let db_path_string = db_path.to_string_lossy().into_owned();
@@ -73,6 +76,8 @@ fn main() {
             owner_generation: String::new(),
             renewed_at: String::new(),
             renewed_lease_expires_at: String::new(),
+            expected_pipeline_lease: String::new(),
+            expected_instance_lease: None,
             candidate: Some(Box::new(ClaimCandidate {
                 updated_at: claimed_at.into(),
                 record_json: format!(

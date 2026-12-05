@@ -9,7 +9,7 @@ pub(super) fn unavailable(error: impl std::fmt::Display) -> Value {
 }
 
 fn open_db(path: &str) -> rusqlite::Result<Connection> {
-    let db = Connection::open(path)?;
+    let db = crate::state_database::open_existing(path)?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.pragma_update(None, "foreign_keys", "ON")?;
     db.pragma_update(None, "synchronous", "FULL")?;

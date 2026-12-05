@@ -1,5 +1,22 @@
 # Rust migration for the Windows process supervisor
 
+## Native benchmark fixtures
+
+Run the fixture generators from the repository root before running the native
+examples for OpenCode streams, path scopes, provider routes, queue retry, or
+scope contracts.
+
+```sh
+node migration/opencode-stream/make-fixture.js
+node migration/path-scope/make-fixture.js
+node migration/provider-route/make-fixture.js
+node migration/queue-retry/make-fixture.js
+node migration/scope-contract/make-fixture.js
+cargo run --locked --release --manifest-path native/bridge-core/Cargo.toml --example provider_route_bench
+```
+
+The state-prune and worktree-registry examples use the checked-in SQL fixtures.
+
 ## 1. Legacy baseline
 
 The Bridge starts a Node.js process supervisor for managed commands. The Windows
@@ -597,7 +614,7 @@ node tests/review-queue.js
 
 ## 32. Terminal requeue transactions in Rust
 
-`--queue-requeue-v1` moves the revision-checked writes on terminal
+`--queue-requeue-v2` moves the revision-checked writes on terminal
 `opencode_jobs` rows out of `lib/queue/retry.js`. The terminal part supports
 three cases:
 
@@ -623,7 +640,7 @@ node tests/review-queue.js
 
 ## 33. Queue admission in Rust
 
-The same `--queue-requeue-v1` operation now has an `admit` case for the insert
+The same `--queue-requeue-v2` operation now has an `admit` case for the insert
 side of `persistQueueRecord`. Node still builds the sanitized durable summary
 and encrypts the request; Rust receives the opaque ciphertext and runs the
 admission transaction on the state database:
@@ -652,7 +669,7 @@ node tests/review-queue.js
 
 ## 34. Existing-record queue updates in Rust
 
-`--queue-requeue-v1` now also handles the update branch of
+`--queue-requeue-v2` now also handles the update branch of
 `persistQueueRecord`. The native operation is split into two steps because Node
 still owns the sanitized durable summary:
 
@@ -681,7 +698,7 @@ node tests/review-queue-features.js
 
 ## 35. Terminal queue commits and pipeline propagation in Rust
 
-`--queue-requeue-v1` now also moves `persistTerminalQueueRecord` into the
+`--queue-requeue-v2` now also moves `persistTerminalQueueRecord` into the
 native core. `prepareTerminal` returns the current row and the
 heartbeat-adjusted attempted revision. Node builds the sanitized durable
 summary candidates for the pre-execution, active and cancellation branches,
@@ -716,7 +733,7 @@ node tests/review-queue-regressions.js
 
 ## 36. Atomic pipeline activation in Rust
 
-`--queue-requeue-v1` now also implements `activatePipelineBatch`. Node still
+`--queue-requeue-v2` now also implements `activatePipelineBatch`. Node still
 validates child records, encrypts child results and pipeline details and
 builds the durable summaries. The native transaction owns the rest:
 
@@ -744,7 +761,7 @@ node tests/review2-f.js
 
 ## 37. Pipeline claim and snapshot transactions in Rust
 
-`--pipeline-store-v1` moves the durable claim and snapshot transactions out of
+`--pipeline-store-v2` moves the durable claim and snapshot transactions out of
 `lib/pipelines/store.js`:
 
 - `prepareClaim` returns the authoritative pipeline row and the owner

@@ -1,12 +1,7 @@
 use super::*;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn fixture() -> PathBuf {
-    let suffix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("bridge-worktree-files-{suffix}"));
+    let root = crate::test_paths::unique_temp_path("bridge-worktree-files", "");
     fs::create_dir_all(root.join("sub")).unwrap();
     fs::write(root.join("a.txt"), b"abc").unwrap();
     fs::write(root.join("sub/b.txt"), b"hello").unwrap();

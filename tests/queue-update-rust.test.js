@@ -80,7 +80,7 @@ function runtime({ dbPath, adapter = null }) {
     getQueueCancellationTestHook: () => null,
     getQueuePersistTestHook: () => null,
     queueAdmissionNative: adapter,
-    stateDbPath: () => dbPath,
+    nativeStateDbPath: () => dbPath,
   });
 }
 

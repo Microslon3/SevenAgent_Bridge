@@ -1,7 +1,7 @@
 // Native SQLite state schema creation and additive migrations.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -29,10 +29,30 @@ function columns(db, table) {
   return db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name);
 }
 
+test("native state schema refuses to open missing and linked databases", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "bridge-schema-links-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const missing = path.join(root, "missing.sqlite");
+  assert.equal((await native.applyStateSchema({ dbPath: missing })).ok, false);
+  await assert.rejects(access(missing), { code: "ENOENT" });
+
+  const privateDir = path.join(root, "private");
+  await mkdir(privateDir);
+  const dbPath = path.join(privateDir, "state.sqlite");
+  open(dbPath).close();
+  const linkedDir = path.join(root, "linked");
+  await symlink(privateDir, linkedDir, process.platform === "win32" ? "junction" : "dir");
+  assert.equal((await native.applyStateSchema({ dbPath: path.join(linkedDir, "state.sqlite") })).ok, false);
+  const db = open(dbPath);
+  try { assert.equal(db.prepare("SELECT count(*) AS count FROM sqlite_master").get().count, 0); }
+  finally { db.close(); }
+});
+
 test("native state schema creates the complete durable schema once", async t => {
   const root = await mkdtemp(path.join(tmpdir(), "bridge-schema-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dbPath = path.join(root, "state.sqlite");
+  open(dbPath).close();
   assert.deepEqual(await native.applyStateSchema({ dbPath }), { ok: true });
   assert.deepEqual(await native.applyStateSchema({ dbPath }), { ok: true });
   const db = open(dbPath);

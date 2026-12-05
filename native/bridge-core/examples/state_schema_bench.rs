@@ -15,12 +15,16 @@ fn main() {
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let root: PathBuf = std::env::temp_dir().join(format!("bridge-schema-bench-{suffix}"));
+    let root: PathBuf = std::env::temp_dir()
+        .canonicalize()
+        .expect("canonical temp dir")
+        .join(format!("bridge-schema-bench-{suffix}"));
     fs::create_dir_all(&root).expect("temp dir");
     let started = Instant::now();
     let mut checksum = 0_u64;
     for index in 0..iterations {
         let db_path = root.join(format!("state-{index}.sqlite"));
+        fs::File::create(&db_path).expect("create fixture database");
         let outcome = apply(StateSchemaRequest {
             db_path: db_path.to_string_lossy().into_owned(),
         });

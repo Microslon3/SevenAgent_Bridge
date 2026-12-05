@@ -1,13 +1,8 @@
 use super::*;
 use rusqlite::Connection;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn fixture() -> (String, Connection) {
-    let suffix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("bridge-worktree-registry-{suffix}.sqlite"));
+    let path = crate::test_paths::unique_temp_path("bridge-worktree-registry", ".sqlite");
     let path_string = path.to_string_lossy().into_owned();
     let db = Connection::open(&path_string).unwrap();
     db.execute_batch(

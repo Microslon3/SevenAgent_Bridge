@@ -17,7 +17,10 @@ fn main() {
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let root: PathBuf = std::env::temp_dir().join(format!("bridge-admission-bench-{suffix}"));
+    let root: PathBuf = std::env::temp_dir()
+        .canonicalize()
+        .expect("canonical temp dir")
+        .join(format!("bridge-admission-bench-{suffix}"));
     fs::create_dir_all(&root).expect("temp dir");
     let db_path = root.join("state.sqlite");
     let db_path_string = db_path.to_string_lossy().into_owned();

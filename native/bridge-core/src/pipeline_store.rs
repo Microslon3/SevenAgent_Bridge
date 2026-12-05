@@ -32,6 +32,10 @@ pub enum PipelineStoreRequest {
         #[serde(default)]
         renewed_lease_expires_at: String,
         #[serde(default)]
+        expected_pipeline_lease: String,
+        #[serde(default)]
+        expected_instance_lease: Option<String>,
+        #[serde(default)]
         candidate: Option<Box<ClaimCandidate>>,
     },
     WriteSnapshot {
@@ -160,6 +164,8 @@ pub fn handle(request: PipelineStoreRequest) -> Value {
             owner_generation,
             renewed_at,
             renewed_lease_expires_at,
+            expected_pipeline_lease,
+            expected_instance_lease,
             candidate,
         } => match commit_claim(
             &db_path,
@@ -171,6 +177,8 @@ pub fn handle(request: PipelineStoreRequest) -> Value {
                 owner_generation: &owner_generation,
                 renewed_at: &renewed_at,
                 renewed_lease_expires_at: &renewed_lease_expires_at,
+                expected_pipeline_lease: &expected_pipeline_lease,
+                expected_instance_lease: expected_instance_lease.as_deref(),
             },
             candidate.as_deref(),
         ) {
@@ -195,7 +203,7 @@ fn unavailable(error: impl std::fmt::Display) -> Value {
 }
 
 fn open_db(path: &str) -> rusqlite::Result<Connection> {
-    let db = Connection::open(path)?;
+    let db = crate::state_database::open_existing(path)?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.pragma_update(None, "foreign_keys", "ON")?;
     db.pragma_update(None, "synchronous", "FULL")?;
@@ -272,6 +280,8 @@ struct ClaimExpectation<'a> {
     owner_generation: &'a str,
     renewed_at: &'a str,
     renewed_lease_expires_at: &'a str,
+    expected_pipeline_lease: &'a str,
+    expected_instance_lease: Option<&'a str>,
 }
 
 fn commit_claim(
@@ -314,7 +324,10 @@ fn commit_claim(
                  SET updated_at = ?1, record_json = ?2, revision = ?3, owner_instance_id = ?4,
                      owner_generation = ?5, owner_heartbeat_at = ?6, owner_lease_expires_at = ?7, queue_mode = ?8
                  WHERE pipeline_id = ?9 AND revision = ?10
-                   AND owner_instance_id = ?11 AND owner_generation = ?12",
+                   AND owner_instance_id = ?11 AND owner_generation = ?12
+                   AND COALESCE(owner_lease_expires_at, '') = ?13
+                   AND (SELECT lease_expires_at FROM bridge_instances
+                        WHERE instance_id = ?11 AND ?11 <> '') IS ?14",
                 params![
                     candidate.updated_at,
                     candidate.record_json,
@@ -332,6 +345,8 @@ fn commit_claim(
                     expectation.expected_revision,
                     expectation.owner_instance_id,
                     expectation.owner_generation,
+                    expectation.expected_pipeline_lease,
+                    expectation.expected_instance_lease,
                 ],
             )?;
             tx.commit()?;
@@ -487,14 +502,9 @@ fn option_text(value: &str) -> Option<&str> {
 mod tests {
     use super::*;
     use rusqlite::Connection;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn fixture() -> (String, Connection) {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("bridge-pipeline-store-{suffix}.sqlite"));
+        let path = crate::test_paths::unique_temp_path("bridge-pipeline-store", ".sqlite");
         let path_string = path.to_string_lossy().into_owned();
         let db = Connection::open(&path_string).unwrap();
         db.execute_batch(
@@ -582,6 +592,8 @@ mod tests {
                 owner_generation: "gen",
                 renewed_at: "2026-01-01T00:00:05.000Z",
                 renewed_lease_expires_at: "2999-01-01T00:00:00.000Z",
+                expected_pipeline_lease: "",
+                expected_instance_lease: None,
             },
             None,
         )
@@ -607,6 +619,8 @@ mod tests {
                 owner_generation: "gen",
                 renewed_at: "",
                 renewed_lease_expires_at: "",
+                expected_pipeline_lease: "2999-01-01T00:00:00.000Z",
+                expected_instance_lease: Some("2999-01-01T00:00:00.000Z"),
             },
             Some(&candidate),
         )
@@ -622,6 +636,8 @@ mod tests {
                 owner_generation: "gen",
                 renewed_at: "",
                 renewed_lease_expires_at: "",
+                expected_pipeline_lease: "2999-01-01T00:00:00.000Z",
+                expected_instance_lease: Some("2999-01-01T00:00:00.000Z"),
             },
             Some(&candidate),
         )

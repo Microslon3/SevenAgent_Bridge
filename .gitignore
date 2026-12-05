@@ -38,3 +38,8 @@ reports/mutation/
 
 # Local browser captures may contain private account or message content.
 .playwright-mcp/
+
+# Generated inputs for the Rust migration benchmarks
+/migration/*/bench-fixture.json
+/migration/provider-route/bench-policy.json
+/migration/path-scope/fixture-root/

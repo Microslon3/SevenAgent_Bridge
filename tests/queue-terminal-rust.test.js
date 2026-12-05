@@ -99,7 +99,7 @@ function runtime({ dbPath, adapter = null }) {
     getQueueCancellationTestHook: () => null,
     getQueuePersistTestHook: () => null,
     queueAdmissionNative: adapter,
-    stateDbPath: () => dbPath,
+    nativeStateDbPath: () => dbPath,
   });
 }
 
@@ -132,6 +132,36 @@ async function compare(t, options, recordOverrides, { pipeline = false } = {}) {
   }
   return actual;
 }
+
+test("native terminal commit refreshes the snapshot after heartbeat or cancellation", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "bridge-terminal-refresh-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const requestedAt = "2026-01-01T00:00:04.000Z";
+  for (const cancelled of [false, true]) {
+    const dbPath = path.join(root, `${cancelled}.sqlite`);
+    createDatabase(dbPath);
+    let attempts = 0;
+    const adapter = { ...native, async commitQueueTerminal(request) {
+      attempts += 1;
+      const db = open(dbPath);
+      try {
+        db.prepare("UPDATE opencode_jobs SET cancellation_requested_at = ?, revision = 3 WHERE job_id = 'job-1'")
+          .run(cancelled ? requestedAt : "");
+      } finally { db.close(); }
+      return native.commitQueueTerminal(request);
+    } };
+    const job = record();
+    const outcome = await runtime({ dbPath, adapter }).persistQueueRecord(job);
+    assert.equal(attempts, 1);
+    assert.equal(outcome.persisted, true);
+    assert.equal(outcome.status, cancelled ? "cancelled" : "failed");
+    const durable = row(dbPath);
+    assert.equal(durable.revision, 4);
+    assert.equal(JSON.parse(durable.record_json).revision, durable.revision);
+    assert.equal(job.revision, durable.revision);
+    if (cancelled) assert.equal(job.cancellationRequestedAt, requestedAt);
+  }
+});
 
 test("native active terminal commit matches JavaScript", async t => {
   const result = await compare(t, {}, {});

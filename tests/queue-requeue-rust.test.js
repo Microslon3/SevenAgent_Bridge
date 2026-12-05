@@ -117,7 +117,7 @@ test("retry runtime routes terminal writes through native and sanitizes fields",
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout);
   } });
-  const fixture = retryFixture({ dbFile: dbPath, queueRequeueNative: adapter, stateDbPath: () => dbPath });
+  const fixture = retryFixture({ dbFile: dbPath, queueRequeueNative: adapter, nativeStateDbPath: () => dbPath });
   try {
     const patched = await fixture.runtime.patchTerminalQueueSummary("root", "old", {
       token: "must-not-be-persisted", retryDecisionOutcome: "gave_up", attemptHistory: ["a"],

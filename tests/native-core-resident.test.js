@@ -101,20 +101,20 @@ const worktreeFiles = JSON.stringify({ operation: "discover", root: "C:\\missing
 test("queue requeue support is probed once before sharing the resident process", async (t) => {
   const { run, starts, oneShots } = fixture(t);
   await run("--git-patch-v1", patch);
-  const first = await run("--queue-requeue-v1", queueRequeue);
+  const first = await run("--queue-requeue-v2", queueRequeue);
   assert.equal(first.ok, false);
-  assert.deepEqual(await run("--queue-requeue-v1", queueRequeue), first);
-  assert.deepEqual(oneShots, ["--queue-requeue-v1"]);
+  assert.deepEqual(await run("--queue-requeue-v2", queueRequeue), first);
+  assert.deepEqual(oneShots, ["--queue-requeue-v2"]);
   assert.equal(starts.length, 1);
 });
 
 test("pipeline store support is probed once before sharing the resident process", async (t) => {
   const { run, starts, oneShots } = fixture(t);
   await run("--git-patch-v1", patch);
-  const first = await run("--pipeline-store-v1", pipelineStore);
+  const first = await run("--pipeline-store-v2", pipelineStore);
   assert.equal(first.ok, false);
-  assert.deepEqual(await run("--pipeline-store-v1", pipelineStore), first);
-  assert.deepEqual(oneShots, ["--pipeline-store-v1"]);
+  assert.deepEqual(await run("--pipeline-store-v2", pipelineStore), first);
+  assert.deepEqual(oneShots, ["--pipeline-store-v2"]);
   assert.equal(starts.length, 1);
 });
 

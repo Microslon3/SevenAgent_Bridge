@@ -98,6 +98,33 @@ test("native pipeline claim renews, claims and refuses a duplicate", async t => 
   assert.equal(duplicate.outcome, "concurrent");
 });
 
+test("native pipeline claim refuses a heartbeat after preparation", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "bridge-pipeline-lease-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dbPath = path.join(root, "state.sqlite");
+  createDatabase(dbPath);
+  const db = open(dbPath);
+  try {
+    db.prepare("UPDATE opencode_pipelines SET owner_instance_id = 'bridge-test', owner_generation = 'old-gen', owner_lease_expires_at = ?").run(at);
+    db.prepare("UPDATE bridge_instances SET lease_expires_at = ?").run(at);
+    for (const renew of [
+      () => db.prepare("UPDATE opencode_pipelines SET owner_lease_expires_at = ?").run(lease),
+      () => db.prepare("UPDATE bridge_instances SET lease_expires_at = ?").run(lease),
+    ]) {
+      const prepared = await native.preparePipelineClaim({ dbPath, pipelineId: "pipe-1" });
+      renew();
+      const outcome = await native.commitPipelineClaim({
+        dbPath, pipelineId: "pipe-1", mode: "claim", expectedRevision: 2,
+        ownerInstanceId: "bridge-test", ownerGeneration: "old-gen", expectedPipelineLease: prepared.current.owner_lease_expires_at,
+        expectedInstanceLease: prepared.ownerLeaseExpiresAt, candidate: snapshot({ revision: 3 }),
+      });
+      assert.equal(outcome.outcome, "concurrent");
+      assert.equal(db.prepare("SELECT owner_generation FROM opencode_pipelines").get().owner_generation, "old-gen");
+      db.prepare("UPDATE opencode_pipelines SET owner_lease_expires_at = ?").run(at);
+    }
+  } finally { db.close(); }
+});
+
 test("native pipeline snapshots create, update and report conflicts", async t => {
   const root = await mkdtemp(path.join(tmpdir(), "bridge-pipeline-store-"));
   t.after(() => rm(root, { recursive: true, force: true }));
