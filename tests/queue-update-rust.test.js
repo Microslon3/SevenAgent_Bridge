@@ -143,6 +143,27 @@ test("terminal statuses stay on the terminal path", async t => {
   assert.equal(row(dbPath).status, "failed");
 });
 
+test("heartbeat between native prepare and commit preserves a launch identity update", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "bridge-update-refresh-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dbPath = path.join(root, "state.sqlite");
+  createDatabase(dbPath);
+  let attempts = 0;
+  const adapter = { ...native, async commitQueueUpdate(request) {
+    attempts += 1;
+    const db = open(dbPath);
+    try { db.prepare("UPDATE opencode_jobs SET revision = 3 WHERE job_id = 'job-1'").run(); }
+    finally { db.close(); }
+    return native.commitQueueUpdate(request);
+  } };
+  const job = record({ childProcessId: 321, childProcessStartedAt: "2026-01-01T00:00:05.000Z" });
+  const outcome = await runtime({ dbPath, adapter }).persistQueueRecord(job);
+  assert.equal(attempts, 1);
+  assert.deepEqual(outcome, { persisted: true, status: job.status, revision: 4 });
+  assert.equal(row(dbPath).child_process_id, 321);
+  assert.equal(row(dbPath).revision, 4);
+});
+
 test("cancellation loses the update and malformed native replies fall back", async t => {
   const root = await mkdtemp(path.join(tmpdir(), "bridge-update-"));
   t.after(() => rm(root, { recursive: true, force: true }));
