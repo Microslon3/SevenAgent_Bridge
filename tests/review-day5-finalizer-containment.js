@@ -528,7 +528,10 @@ for (const alteration of ["missing", "foreign", "changed_evidence", "extra_scope
 }
 
 test("competing readers defer an upgrade rather than waiting while retaining their reader", async () => withFixture({ gateResult: passed }, async context => {
-  const reader = await context.independent.acquireHardLock({ agent: "other-finalizer", lockType: "read", repositoryScope: true, cwd: context.cwd });
+  // Keep the competing reader live until its explicit release even on a busy CI runner.
+  const reader = await context.independent.acquireHardLock({
+    agent: "other-finalizer", lockType: "read", repositoryScope: true, cwd: context.cwd, ttlMs: 120_000,
+  });
   assert.equal(reader.ok, true);
   const result = await context.runtime.finalizePipelineRecord(context.record);
   assertNoLaterWork(context, result); assert.equal(result.errorType, "pipeline_finalization_lock_conflict");
