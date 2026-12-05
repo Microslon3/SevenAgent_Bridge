@@ -20,6 +20,8 @@ pub use policy::{bind_provider_route_policy, parse_provider_routes};
 
 /// Approved OpenAI-compatible adapter identifier.
 pub const ROUTE_ADAPTER: &str = "@ai-sdk/openai-compatible";
+/// Approved OpenAI Responses adapter identifier.
+pub const RESPONSES_ROUTE_ADAPTER: &str = "@ai-sdk/openai";
 /// Local worker provider identifier; never a valid operator route provider.
 pub const ROUTE_PROVIDER_ID: &str = "bridge-verified-route";
 
@@ -28,6 +30,8 @@ const INVALID_POLICY: &str =
 const INVALID_ENTRY: &str =
     "Each approved route requires an exact provider, model, supported adapter and HTTPS origin.";
 const DUPLICATE_ORIGIN: &str = "Each provider/model needs a single HTTPS origin without a path.";
+const INVALID_BASE_PATH: &str =
+    "A configured base path must be canonical, and Responses routes require one.";
 const EXPLICIT_HTTPS: &str = "The provider address must be an explicit HTTPS URL.";
 const SECURE_HTTPS: &str = "The provider address must use HTTPS without embedded credentials.";
 const POLICY_CHANGED: &str =
@@ -37,8 +41,10 @@ const MODEL_MISMATCH: &str =
     "The effective provider, model or variant does not match the requested route.";
 const MODEL_UNAPPROVED: &str = "The effective provider/model has no approved route.";
 const PROVIDER_DISABLED: &str = "The approved provider is disabled in the effective configuration.";
-const ADAPTER_REJECTED: &str = "The effective adapter and model must match the approved OpenAI-compatible Chat Completions route.";
-const ORIGIN_REJECTED: &str = "The effective HTTPS origin differs from the approved route.";
+const ADAPTER_REJECTED: &str =
+    "The effective adapter and model must match the approved OpenAI route.";
+const ORIGIN_REJECTED: &str =
+    "The effective HTTPS origin or base path differs from the approved route.";
 
 /// One normalized operator-approved route.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -52,6 +58,9 @@ pub struct ApprovedRoute {
     pub adapter: String,
     /// Normalized HTTPS origin, without a path, query or fragment.
     pub origin: String,
+    /// Exact provider base path, required for Responses routes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_path: Option<String>,
     /// Environment variable that holds the bearer credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,

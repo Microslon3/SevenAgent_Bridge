@@ -4,7 +4,7 @@ use super::policy::https_url;
 use super::{
     ADAPTER_REJECTED, AMBIGUOUS_ROUTE, ApprovedRoute, Gateway, INVALID_POLICY, MODEL_MISMATCH,
     MODEL_UNAPPROVED, Metadata, ModelRequirement, ORIGIN_REJECTED, PROVIDER_DISABLED,
-    ProviderRouteError, ROUTE_PROVIDER_ID,
+    ProviderRouteError, RESPONSES_ROUTE_ADAPTER, ROUTE_PROVIDER_ID,
 };
 
 /// Select the approved route for effective metadata.
@@ -136,13 +136,27 @@ pub fn attest_provider_route(
         error_type: "provider_route_origin_rejected",
         message: error.message,
     })?;
-    if base.origin().ascii_serialization() != route.origin {
+    let base_path = base.path().trim_end_matches('/');
+    let canonical_path = if base_path.is_empty() { "/" } else { base_path };
+    let responses = route.adapter == RESPONSES_ROUTE_ADAPTER;
+    if base.origin().ascii_serialization() != route.origin
+        || (responses && route.base_path.is_none())
+        || route
+            .base_path
+            .as_deref()
+            .is_some_and(|path| path != canonical_path)
+    {
         return Err(ProviderRouteError {
             error_type: "provider_route_origin_rejected",
             message: ORIGIN_REJECTED,
         });
     }
-    let endpoint_path = format!("{}/chat/completions", base.path().trim_end_matches('/'));
+    let resource = if responses {
+        "responses"
+    } else {
+        "chat/completions"
+    };
+    let endpoint_path = format!("{base_path}/{resource}");
     base.set_path(&endpoint_path);
     let mut result =
         serde_json::to_value(&route).map_err(|_| ProviderRouteError::invalid(INVALID_POLICY))?;

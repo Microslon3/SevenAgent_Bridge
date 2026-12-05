@@ -491,9 +491,12 @@ implementation runs as the compatibility path. Synchronous policy parsing and
 fingerprinting stay in JavaScript for now: those calls run at enqueue and queue
 startup and must not block the event loop on a subprocess.
 
-The Rust result includes the full `endpoint`, not only the origin, so the Node
-gateway forwards to the same `/chat/completions` path as before. Refusal
-messages are static and never echo an untrusted origin or credential name.
+The Rust result includes the full `endpoint`. Routes with an explicit
+`basePath`, including `@ai-sdk/openai` Responses routes, use
+`--provider-route-v2` to check the pinned path. The endpoint ends in
+`/responses` for `@ai-sdk/openai` and `/chat/completions` for
+`@ai-sdk/openai-compatible`. Refusal messages never echo an untrusted origin
+or credential name.
 
 ~~~powershell
 cargo build --locked --release --manifest-path native/bridge-core/Cargo.toml

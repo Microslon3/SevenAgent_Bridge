@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -409,6 +409,179 @@ test("transport forwards only approved requests and stops after a redirect", asy
   assert.equal((await post()).status, 403);
   assert.equal(forwarded.length, 2);
   assert.deepEqual(gateway.evidence(), { ...approved, sent: 2, accepted: 1, blocked: "provider_route_redirect_blocked" });
+});
+
+test("Responses binds the exact HTTPS base path as well as the model and adapter", () => {
+  const responseRoute = { ...approved, adapter: "@ai-sdk/openai", basePath: "/zen/v1" };
+  const routes = asPolicy(responseRoute);
+  const source = structuredClone(config);
+  source.provider.demo.npm = responseRoute.adapter;
+  source.provider.demo.options.baseURL = approved.origin + "/zen/v1/";
+  assert.equal(attestProviderRoute(routes, approved, null, source).endpoint.href,
+    approved.origin + "/zen/v1/responses");
+  const fingerprint = bindProviderRoutePolicy(JSON.stringify([responseRoute]));
+  assert.throws(() => bindProviderRoutePolicy(JSON.stringify([{ ...responseRoute, basePath: "/other" }]), fingerprint),
+    { errorType: "provider_route_policy_changed" });
+  for (const baseURL of [approved.origin + "/other/v1", "https://different.example/zen/v1"]) {
+    source.provider.demo.options.baseURL = baseURL;
+    assert.throws(() => attestProviderRoute(routes, approved, null, source), { errorType: "provider_route_origin_rejected" });
+  }
+  for (const basePath of [undefined, "/v1/../other", "/v1/%2e", "/v1?query", "//v1"]) {
+    assert.throws(() => asPolicy({ ...responseRoute, basePath }), { errorType: "provider_route_policy_invalid" });
+  }
+});
+
+test("Responses forwards a stateless request with the output limit and refuses other payload shapes", async t => {
+  const source = structuredClone(config);
+  source.provider.demo.npm = "@ai-sdk/openai";
+  const route = attestProviderRoute(asPolicy({ ...approved, adapter: "@ai-sdk/openai", basePath: "/v1" }), approved, null, source);
+  const forwarded = [];
+  const request = (endpoint, _options, onReply) => {
+    const chunks = [];
+    const upstream = new Writable({ write(chunk, _encoding, done) { chunks.push(chunk); done(); } });
+    upstream.setTimeout = () => {};
+    upstream.once("finish", () => {
+      forwarded.push({ endpoint: endpoint.href, body: JSON.parse(Buffer.concat(chunks).toString()) });
+      const reply = Readable.from(['event: response.completed\ndata: {"type":"response.completed"}\n\n']);
+      reply.statusCode = 200;
+      reply.headers = { "content-type": "text/event-stream" };
+      onReply(reply);
+    });
+    return upstream;
+  };
+  const gateway = await startProviderRouteGateway(route, { request });
+  t.after(() => gateway.close());
+  const post = (item, payload, resource = "responses") => fetch(`${item.baseURL}/${resource}`, { method: "POST",
+    headers: { authorization: `Bearer ${item.token}` }, body: JSON.stringify({ model: approved.model, ...payload }) });
+  gateway.setUsageLimit(() => ({ ok: true, outputLimit: 12 }));
+  const response = await post(gateway, { input: [{ role: "user", content: [{ type: "input_text", text: "fixture" }] }], stream: true });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /response\.completed/);
+  assert.equal(forwarded[0].endpoint, approved.origin + "/v1/responses");
+  assert.equal(forwarded[0].body.max_output_tokens, 12);
+  assert.equal(forwarded[0].body.store, false);
+
+  for (const [payload, resource] of [
+    [{ messages: [] }, "chat/completions"],
+    [{ input: "fixture", model: "wrong" }],
+    [{ input: "fixture", previous_response_id: "old-job" }],
+    [{ input: [{ type: "item_reference", id: "old-item" }] }],
+    [{ input: "fixture", tools: [{ type: "web_search" }] }],
+    [{ input: "fixture", prompt: { id: "shared-prompt" } }],
+  ]) {
+    const isolated = await startProviderRouteGateway(route, { request });
+    try { assert.equal((await post(isolated, payload, resource)).status, 403); }
+    finally { await isolated.close(); }
+  }
+  assert.equal(forwarded.length, 1);
+});
+
+test("the approved OpenCode Go endpoint receives a bridge-owned client and per-gateway session", async t => {
+  const entry = {
+    provider: "opencode-go", model: "glm-5.3-flash", adapter: "@ai-sdk/openai",
+    origin: "https://opencode.ai", basePath: "/inference/go/openai/v1", apiKeyEnv: "OPENCODE_API_KEY",
+  };
+  const forwarded = [];
+  const request = (endpoint, options, onReply) => {
+    const upstream = new Writable({ write(_chunk, _encoding, done) { done(); } });
+    upstream.setTimeout = () => {};
+    upstream.once("finish", () => {
+      forwarded.push({ endpoint: endpoint.href, headers: options.headers });
+      const reply = Readable.from(['{"ok":true}']);
+      reply.statusCode = 200;
+      reply.headers = { "content-type": "application/json" };
+      onReply(reply);
+    });
+    return upstream;
+  };
+  async function send(origin, basePath, count) {
+    const route = attestProviderRoute(asPolicy({ ...entry, origin, basePath }), entry, null, {
+      provider: { [entry.provider]: { npm: entry.adapter, options: { baseURL: origin + basePath },
+        models: { [entry.model]: {} } } },
+    });
+    const gateway = await startProviderRouteGateway(route, { readEnv: () => "fixture-provider-key", request });
+    t.after(() => gateway.close());
+    for (let index = 0; index < count; index += 1) {
+      const response = await fetch(gateway.baseURL + "/responses", {
+        method: "POST",
+        headers: { authorization: "Bearer " + gateway.token, "user-agent": "untrusted-client", "x-opencode-session": "ses_untrusted" },
+        body: JSON.stringify({ model: entry.model, input: "fixture" }),
+      });
+      assert.equal(response.status, 200);
+      await response.text();
+    }
+  }
+  await send(entry.origin, entry.basePath, 2);
+  await send(entry.origin, entry.basePath, 1);
+  await send("https://other.example", entry.basePath, 1);
+  await send(entry.origin, "/inference/openai/v1", 1);
+  const [first, second, next, otherHost, otherPath] = forwarded;
+  const sessionId = exchange => exchange.headers["x-opencode-session"];
+  assert.equal(first.endpoint, entry.origin + entry.basePath + "/responses");
+  assert.equal(first.headers.authorization, "Bearer fixture-provider-key");
+  assert.equal(first.headers["user-agent"], "SevenAgent-Bridge/1.0");
+  assert.match(sessionId(first), /^ses_[a-f0-9]+$/);
+  assert.equal(sessionId(second), sessionId(first));
+  assert.notEqual(sessionId(next), sessionId(first));
+  for (const exchange of [otherHost, otherPath]) {
+    assert.equal(sessionId(exchange), undefined);
+    assert.equal(exchange.headers["user-agent"], undefined);
+  }
+});
+
+test("the approved OpenCode Go OAuth route checks the Console token before forwarding and refreshes it", async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), "bridge-go-oauth-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const command = path.join(directory, "fixture-console.mjs");
+  await writeFile(command, `
+    import { appendFileSync, readFileSync } from "node:fs";
+    if (JSON.stringify(process.argv.slice(2)) !== '["token","--harness","codex","--json"]') process.exit(2);
+    if (process.env.OPENCODE_API_KEY || process.env.OPENCODE_CONSOLE_SERVER || process.env.XDG_DATA_HOME) process.exit(3);
+    const records = new URL("calls.txt", import.meta.url);
+    appendFileSync(records, "call\\n");
+    const count = readFileSync(records, "utf8").trim().split("\\n").length;
+    console.log(JSON.stringify({ access_token: "fixture-oauth-" + count, expires_in: count === 1 ? 30 : 300 }));
+  `);
+  const entry = {
+    provider: "opencode-go", model: "glm-5.3-flash", adapter: "@ai-sdk/openai",
+    origin: "https://opencode.ai", basePath: "/inference/go/openai/v1",
+  };
+  const route = attestProviderRoute(asPolicy(entry), entry, null, {
+    provider: { [entry.provider]: { npm: entry.adapter, options: { baseURL: entry.origin + entry.basePath },
+      models: { [entry.model]: {} } } },
+  });
+  const readEnv = name => name === "CODEX_OPENCODE_GO_OAUTH_CLI" ? command : undefined;
+  const attempt = async options => {
+    const unexpectedGateway = await startProviderRouteGateway(route, options);
+    await unexpectedGateway.close();
+  };
+  await assert.rejects(attempt({ readEnv: () => "" }), { errorType: "provider_route_credential_missing" });
+  await assert.rejects(attempt({ readEnv, profileId: "alternate" }), { errorType: "provider_route_credential_profile_mismatch" });
+  const upstreamCredentials = [];
+  const request = (_endpoint, options, onReply) => {
+    const upstream = new Writable({ write(_chunk, _encoding, done) { done(); } });
+    upstream.setTimeout = () => {};
+    upstream.once("finish", () => {
+      upstreamCredentials.push(options.headers.authorization);
+      const reply = Readable.from(["{}"]);
+      reply.statusCode = 200;
+      reply.headers = {};
+      onReply(reply);
+    });
+    return upstream;
+  };
+  const gateway = await startProviderRouteGateway(route, { readEnv, request });
+  t.after(() => gateway.close());
+  for (let index = 0; index < 2; index += 1) {
+    const response = await fetch(gateway.baseURL + "/responses", {
+      method: "POST", headers: { authorization: "Bearer " + gateway.token },
+      body: JSON.stringify({ model: entry.model, input: "fixture" }),
+    });
+    assert.equal(response.status, 200);
+    await response.text();
+  }
+  assert.deepEqual(upstreamCredentials, ["Bearer fixture-oauth-2", "Bearer fixture-oauth-2"]);
+  assert.doesNotMatch(JSON.stringify(gateway.evidence()), /fixture-oauth/);
 });
 
 test("an admitted fallback spends the same usage reservation chain and caps outbound generation", async t => {

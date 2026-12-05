@@ -202,6 +202,29 @@ test("native and JavaScript worker verification agree and reject every shape cha
   });
 });
 
+test("native Responses policy binds the path and rejects either kind of address substitution", async () => {
+  const entry = { ...approved("demo"), adapter: "@ai-sdk/openai", basePath: "/zen/v1" };
+  const raw = JSON.stringify([entry]);
+  const expected = bindProviderRoutePolicy(raw);
+  assert.equal(request({ operation: "bind", raw }).fingerprint, expected);
+  const config = pinnedConfig(entry, { basePath: "/zen/v1/" });
+  config.provider.demo.npm = entry.adapter;
+  const runNativeCore = async (operation, input) => {
+    assert.equal(operation, "--provider-route-v2");
+    const result = spawnSync(rustCore, [operation], { input, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const metadata = { provider: "demo", model: entry.model };
+  const attested = await attestProviderRouteAsync({ routes: [entry], metadata, config }, { runNativeCore });
+  assert.equal(attested.endpoint.href, entry.origin + "/zen/v1/responses");
+  for (const baseURL of [entry.origin + "/alternate", "https://different.example/zen/v1"]) {
+    config.provider.demo.options.baseURL = baseURL;
+    await assert.rejects(attestProviderRouteAsync({ routes: [entry], metadata, config }, { runNativeCore }),
+      { errorType: "provider_route_origin_rejected" });
+  }
+});
+
 test("a deterministic seeded corpus keeps parse and attestation in lockstep", () => {
   let state = 0x9e3779b9;
   const next = () => {
