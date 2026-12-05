@@ -15,7 +15,8 @@ const checksum = createHash("sha256").update(bytes).digest("hex");
 
 function fixture({ metadata = `${oid} blob ${bytes.length}\n`, contents = Buffer.concat([
   Buffer.from(`${oid} blob ${bytes.length}\n`), bytes, Buffer.from("\n"),
-]), crash = false, hang = false, abort, denyContents = false, timeoutMs = 5000 } = {}) {
+]), crash = false, hang = false, abort, denyContents = false, timeoutMs = 5000, batchTimeoutMs,
+  ids = [oid], frameDelayMs = 0 } = {}) {
   const phases = [];
   const children = [];
   const admitted = [];
@@ -23,7 +24,7 @@ function fixture({ metadata = `${oid} blob ${bytes.length}\n`, contents = Buffer
   const read = ({ entries = [{ file: "a", objectId: oid, needsLinkText: true }], maxFileBytes = 20, maxTotalBytes = 20 } = {}) =>
     readGitObjectFingerprints({
       cwd: process.cwd(), gitEnv: {}, format: "sha1", entries, maxFileBytes, maxTotalBytes,
-      signal: controller.signal, timeoutMs,
+      signal: controller.signal, timeoutMs, batchTimeoutMs,
       admit: async (args) => {
         admitted.push(args[1]);
         return { ok: !(denyContents && args[1] === "--batch"), error: "Fixture Git admission refused." };
@@ -33,23 +34,27 @@ function fixture({ metadata = `${oid} blob ${bytes.length}\n`, contents = Buffer
       launch: (_, args, options) => {
         phases.push(args[1]);
         const contentPhase = args[1] === "--batch";
-        const output = Buffer.from(contentPhase ? contents : metadata).toString("base64");
+        const frames = [contentPhase ? contents : metadata].flat().map(frame => Buffer.from(frame).toString("base64"));
         const code = `
-          const output = Buffer.from(process.argv[1], "base64");
+          const frames = JSON.parse(process.argv[1]);
           let arrived = "";
           process.stdin.setEncoding("utf8");
           process.stdin.on("data", chunk => { arrived += chunk; });
           process.stdin.on("end", async () => {
             if (arrived !== process.argv[2]) process.exit(44);
             if (process.argv[3] === "hang") { setInterval(() => {}, 4000); return; }
-            for (let offset = 0; offset < output.length; offset++) {
-              await new Promise(resolve => process.stdout.write(output.subarray(offset, offset + 1), resolve));
+            for (const frame of frames) {
+              const output = Buffer.from(frame, "base64");
+              if (Number(process.argv[4])) await new Promise(resolve => setTimeout(resolve, Number(process.argv[4])));
+              for (let offset = 0; offset < output.length; offset++) {
+                await new Promise(resolve => process.stdout.write(output.subarray(offset, offset + 1), resolve));
+              }
             }
             if (process.argv[3] === "crash") process.exit(12);
           });
         `;
-        const child = spawn(process.execPath, ["-e", code, output, `${oid}\n`,
-          contentPhase && hang ? "hang" : contentPhase && crash ? "crash" : "normal"], options);
+        const child = spawn(process.execPath, ["-e", code, JSON.stringify(frames), `${ids.join("\n")}\n`,
+          contentPhase && hang ? "hang" : contentPhase && crash ? "crash" : "normal", String(frameDelayMs)], options);
         const history = { closed: false };
         child.once("close", () => { history.closed = true; });
         children.push(history);
@@ -87,6 +92,25 @@ test("rechecks Git admission before starting the content reader", async () => {
   await assert.rejects(() => f.read(), /admission refused/);
   assert.deepEqual(f.admitted, ["--batch-check", "--batch"]);
   assert.deepEqual(f.phases, ["--batch-check"]);
+});
+
+test("each completed response renews the watchdog within the absolute phase budget", async () => {
+  const ids = [oid, otherOid];
+  const meta = ids.map(id => `${id} blob ${bytes.length}\n`);
+  const f = fixture({ ids, metadata: meta, contents: meta.map(header => Buffer.concat([Buffer.from(header), bytes, Buffer.from("\n")])),
+    frameDelayMs: 1400, timeoutMs: 2500, batchTimeoutMs: 10_000 });
+  const result = await f.read({ entries: ids.map(objectId => ({ file: objectId, objectId })) });
+  assert.deepEqual([...result.values()].map(entry => entry.sha256), [checksum, checksum]);
+  assert.ok(f.children.every(child => child.closed));
+});
+
+test("a whole phase has a deadline even while object responses are progressing", async () => {
+  const ids = [oid, otherOid];
+  const f = fixture({ ids, metadata: ids.map(id => `${id} blob ${bytes.length}\n`),
+    frameDelayMs: 200, timeoutMs: 5000, batchTimeoutMs: 350 });
+  await assert.rejects(() => f.read({ entries: ids.map(objectId => ({ file: objectId, objectId })) }), /timed out/);
+  assert.deepEqual(f.phases, ["--batch-check"]);
+  assert.ok(f.children.every(child => child.closed));
 });
 
 test("rejects malformed, mismatched and partial evidence and reaps each child", async () => {
@@ -147,6 +171,8 @@ test("trusted Git batch and legacy simulation give identical SHA-1 and SHA-256 s
       assert.equal(legacy.ok, true, JSON.stringify(legacy));
       const batch = await I.simulateIntegrationPatchSnapshot({ cwd, targetHead, patchFile, files });
       assert.deepEqual(batch, legacy);
+      assert.deepEqual([...batch.snapshot], [...legacy.snapshot]);
+      assert.deepEqual([...batch.indexSnapshot], [...legacy.indexSnapshot]);
       assert.equal(batch.snapshot.get("removed.txt"), "missing");
       assert.equal(batch.snapshot.get("copy.bin"), `file:0:${checksum}`);
       assert.equal(batch.snapshot.get("run.bin"), `file:${process.platform === "win32" ? 0 : 0o111}:${checksum}`);

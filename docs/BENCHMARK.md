@@ -144,24 +144,25 @@ Rust apply transactions and native receipts belong to the recovery path.
 ### Git object reads in integration simulation
 
 ```sh
-node bin/benchmarks/integration-objects.js --out integration-objects.json
+node bin/benchmarks/integration-objects.js --mode legacy --out integration-objects-legacy.json
+node bin/benchmarks/integration-objects.js --mode batch --out integration-objects-batch.json
 ```
 
 The fixture runs the production legacy and batch readers sequentially over
 identical patches of 1, 10, 100 and 1,000 files. Each reader has one first run
 and three warm runs by default. The first run uses a new simulation directory
-and may see a warm OS disk cache. The report checks identical snapshot hashes
-and measures total simulation and object-phase p50/p95, Git process counts,
-blob bytes, sampled Node RSS and event-loop delay. RSS is sampled in the
-simulator process and includes its runtime. Run `--mode legacy` and
-`--mode batch` separately to start each RSS series in a fresh Node process
-and compare matching result digests. `--sizes` and `--samples` can narrow a run.
+and may see a warm OS disk cache. Compare matching snapshot hashes from the two
+reports. The benchmark measures total simulation and object-phase p50/p95,
+Git process counts, blob bytes, sampled Node RSS and event-loop delay. The
+commands above start each RSS series in a fresh Node process. `--sizes` and
+`--samples` can narrow a run.
 
 Bridge uses `cat-file --batch-check` to validate per-file and aggregate
 sizes before a second `cat-file --batch` process reads approved blobs.
 `CODEX_OPENCODE_INTEGRATION_OBJECT_READER=legacy` selects the per-file reader
-at Bridge startup for rollback or comparison. A batch evidence failure
-rejects the simulation.
+at Bridge startup for rollback or comparison. The batch reader waits at most
+15 seconds for each object response and bounds each phase by the existing
+heavy Git timeout. A batch evidence failure rejects the simulation.
 
 ### Interpreting comparisons
 
