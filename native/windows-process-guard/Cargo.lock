@@ -27,6 +27,7 @@ version = "0.1.0"
 dependencies = [
  "bridge-windows-job-accounting",
  "chrono",
+ "getrandom",
  "proptest",
  "serde",
  "serde_json",
