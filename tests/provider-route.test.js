@@ -64,6 +64,23 @@ test("dry runs enforce the selected route without requesting provider capacity",
   assert.equal((await preflight([approved, { ...approved, model: "other" }])).errorType, "provider_route_ambiguous");
 });
 
+test("OpenCode V2 admits only explicitly scoped readers on a strict route", async () => {
+  const runtime = createOpenCodeRunRuntime({ CONFIG: { openCodeCliMajor: "2" }, nowMs: Date.now,
+    readAgentDebugMetadata: async () => ({ ok: true, metadata: { provider: "demo", model: "review" } }),
+    allowlistedModelOverride: () => null, applyModelOverrideToMetadata: metadata => metadata,
+    commandShape: () => "opencode", emptyOpenCodeUsage: () => ({}),
+    acquireProviderLease: () => assert.fail("a dry run must not acquire a provider slot"),
+  });
+  const responses = { ...approved, adapter: "@ai-sdk/openai", basePath: "/v1" };
+  const run = options => runtime.runOpenCode("explore", "fixture task", process.cwd(), true, 1000, {
+    forcePure: true, providerRoutePolicy: JSON.stringify([responses]), ...options,
+  });
+  assert.equal((await run({ readScope: { files: ["allowed.txt"] } })).exitCode, 0);
+  assert.equal((await run({ routedRepositoryReader: true })).errorType, "provider_route_runner_unsupported");
+  assert.equal((await run({ routedWriter: true })).errorType, "provider_route_runner_unsupported");
+  assert.equal((await run({ routedSanitizedReader: true })).errorType, "provider_route_runner_unsupported");
+});
+
 test("scoped jobs keep their admission policy and refuse unattested delegation", async t => {
   const key = "CODEX_OPENCODE_PROVIDER_ROUTES";
   const original = process.env[key];
