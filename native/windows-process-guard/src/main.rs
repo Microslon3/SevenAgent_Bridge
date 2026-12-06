@@ -154,6 +154,7 @@ fn main() {
             .stderr(&stderr)
             .spawn_in_job(&job)
             .unwrap_or_else(|error| fail(format_args!("cannot start Bridge: {error}")));
+        let bridge_pid = bridge.pid().ok();
         bridge.wait(None).unwrap_or_else(|error| fail(error));
         let code = bridge
             .exit_code()
@@ -171,13 +172,19 @@ fn main() {
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
             {
-                let receipt = state
-                    .join("provider-drain-receipts")
-                    .join(format!("{session}.empty"));
+                let receipts = state.join("provider-drain-receipts");
                 let _ = OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .open(receipt);
+                    .open(receipts.join(format!("{session}.empty")));
+                // Queue recovery also has to fence the exact Bridge PID. Its
+                // proof remains available after the provider lease is removed.
+                if let Some(pid) = bridge_pid {
+                    let _ = OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(receipts.join(format!("queue-{pid}-{session}.empty")));
+                }
             }
         }
         process::exit(code as i32);
