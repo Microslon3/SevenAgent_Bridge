@@ -455,6 +455,18 @@ function runEventEvidenceSelfTests() {
   assert.equal(classify(missing), null);
   assert.equal(classify(missing, { requireRuntimeModelEvidence: true }), "opencode_model_evidence_required");
   assert.equal(classify(missing, { requireRuntimeModelEvidence: true, modelAttested: true }), null);
+  const sqliteModel = inspect([model("model-b"), text("done")]);
+  const sqliteEvidence = {
+    actualModelEvidence: "opencode_v2_session_sqlite",
+    configuredProvider: "fixture", configuredModel: "model-a",
+    runtimeObservedProvider: sqliteModel.runtimeObservedProvider, runtimeObservedModel: sqliteModel.runtimeObservedModel,
+    requireRuntimeModelEvidence: true, modelAttested: false,
+  };
+  assert.equal(classify(sqliteModel, sqliteEvidence), "opencode_model_mismatch");
+  assert.equal(classify(sqliteModel, { ...sqliteEvidence, configuredModel: "model-b", modelAttested: true }), null);
+  assert.equal(classify(sqliteModel, { ...sqliteEvidence, configuredProvider: "other", configuredModel: "model-b" }), "opencode_model_mismatch");
+  assert.equal(classify(missing, { ...sqliteEvidence, actualModelEvidence: "unavailable_in_opencode_session_sqlite",
+    runtimeObservedProvider: "", runtimeObservedModel: "" }), "opencode_model_evidence_required");
   assert.equal(inspect([text("my model is fixture/model-a")]).runtimeObservedModel, "");
   for (const malformed of ["{cut-off", "null", "[]", "42", JSON.stringify({ unexpected: "object" })]) {
     const result = inspect([malformed, text("done")]);
