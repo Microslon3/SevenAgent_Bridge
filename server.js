@@ -214,6 +214,7 @@ import { registerParallelTool } from "./lib/tools/parallel.js";
 import { installToolsListAdvertisement } from "./lib/tools-list-advertisement.js";
 import { installToolInputRefusals } from "./lib/tools-call-errors.js";
 import { createProviderLeaseRuntime } from "./lib/provider-leases.js";
+import { bridgeDrainSessionId, confirmedQueueOwnerExit } from "./lib/provider-lease-recovery.js";
 import { createProviderQuarantineRuntime } from "./lib/provider-quarantine.js";
 import { createReleaseIntegrityRuntime } from "./lib/release-integrity.js";
 import { createExternalRunnersRuntime } from "./lib/external-runners.js";
@@ -300,7 +301,7 @@ const DEFAULT_RETURN_FORMAT = [
 const QUEUE_JOBS = new Map();
 const PIPELINE_RUNS = new Map();
 const PIPELINE_PERSISTENCE_CHAINS = new Map();
-const BRIDGE_INSTANCE_ID = `${process.pid}-${Date.now()}-${randomBytes(8).toString("hex")}`;
+const BRIDGE_INSTANCE_ID = `${process.pid}-${Date.now()}-${bridgeDrainSessionId || randomBytes(8).toString("hex")}`;
 const QUEUE_CAPABILITY_KEY = randomBytes(32);
 const INTEGRATION_PREVIEWS = new Map();
 const KNOWN_STATE_DB_PATHS = new Set();
@@ -3058,7 +3059,9 @@ const { lockPaths, conflictsWithActiveLock, makeLockId, makeLockToken, lockTable
 
 const statePruneTimes = new Map();
 
-const { reconcileStaleQueueRecords, recoverStaleQueueRecords, releaseQueueJobLocks, processIsAlive, renewPersistedQueueRecordLease, createQueueWaitOwnershipProbe, QUEUE_PRE_EXECUTION_STATUSES, reacquirePersistedQueueRecordLease, queueOwnershipLossError, clearQueueLeaseFence, loseQueueOwnership, resetQueueLeaseFence, noteQueueLeaseRenewalFailure, assertQueueRecordDurableOwnership, renewQueueRecordDurableOwnership, heartbeatKnownQueueState, ensureQueueHeartbeatTimer, pruneInMemoryState, sqliteUsedBytes, stateCapacityError, prunePersistedState, prunePersistedStateAsync, maintainKnownStateDatabases, ensureStateMaintenanceTimer } = createQueueLeaseRuntime({ wakeQueue: () => scheduleQueue(), BRIDGE_INSTANCE_ID, CONFIG, KNOWN_STATE_DB_PATHS, PIPELINE_RUNS, QUEUE_JOBS, closeDb, effectiveQueueMode, expireLocksFromDb, foreignQueueWorkerPresence: (dbPath) => foreignQueueWorkerPresence(dbPath), logEvent, openLockDb, openQueueReadDb, propagatePipelineTerminalInTransaction, runNativeCore: runBridgeNativeCore, scheduleQueueRetryPolicy: (...args) => scheduleQueueRetryPolicy(...args), stateDbPath, statePruneTimes, statePruneNative });
+const { reconcileStaleQueueRecords, recoverStaleQueueRecords, releaseQueueJobLocks, processIsAlive, renewPersistedQueueRecordLease, createQueueWaitOwnershipProbe, QUEUE_PRE_EXECUTION_STATUSES, reacquirePersistedQueueRecordLease, queueOwnershipLossError, clearQueueLeaseFence, loseQueueOwnership, resetQueueLeaseFence, noteQueueLeaseRenewalFailure, assertQueueRecordDurableOwnership, renewQueueRecordDurableOwnership, heartbeatKnownQueueState, ensureQueueHeartbeatTimer, pruneInMemoryState, sqliteUsedBytes, stateCapacityError, prunePersistedState, prunePersistedStateAsync, maintainKnownStateDatabases, ensureStateMaintenanceTimer } = createQueueLeaseRuntime({
+  confirmedQueueOwnerExit: (instance, pid) => process.platform === "win32" && confirmedQueueOwnerExit(effectiveBridgeStateDirectory(), instance, pid),
+  wakeQueue: () => scheduleQueue(), BRIDGE_INSTANCE_ID, CONFIG, KNOWN_STATE_DB_PATHS, PIPELINE_RUNS, QUEUE_JOBS, closeDb, effectiveQueueMode, expireLocksFromDb, foreignQueueWorkerPresence: (dbPath) => foreignQueueWorkerPresence(dbPath), logEvent, openLockDb, openQueueReadDb, propagatePipelineTerminalInTransaction, runNativeCore: runBridgeNativeCore, scheduleQueueRetryPolicy: (...args) => scheduleQueueRetryPolicy(...args), stateDbPath, statePruneTimes, statePruneNative });
 
 
 async function normalizeJobCwd(job) {

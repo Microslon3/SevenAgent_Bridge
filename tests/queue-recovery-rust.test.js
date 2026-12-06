@@ -30,17 +30,17 @@ const clock = Date.now();
 test.after(() => removeIsolatedStateDir(state));
 
 function insertJob(db, id, status, {
-  owner = "foreign", generation = "generation", lease = at(-1000), heartbeat = at(-600_000),
+  owner = "foreign", ownerPid = null, generation = "generation", lease = at(-1000), heartbeat = at(-600_000),
   created = at(-600_000), started = at(-600_000),
   requested = "", child = 0, summary = {}, recordJson = JSON.stringify(summary), encrypted = null,
 } = {}) {
   db.prepare(`
     INSERT INTO opencode_jobs
       (job_id, cwd, status, agent, mode, created_at, started_at, record_json,
-       owner_instance_id, owner_generation, heartbeat_at, lease_expires_at, cancellation_requested_at,
+       owner_instance_id, owner_process_id, owner_generation, heartbeat_at, lease_expires_at, cancellation_requested_at,
        child_process_id, child_process_started_at, request_encrypted, revision)
-    VALUES (?, 'fixture-cwd', ?, 'fixture', 'read', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 9)
-  `).run(id, status, created, started, recordJson, owner, generation,
+    VALUES (?, 'fixture-cwd', ?, 'fixture', 'read', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 9)
+  `).run(id, status, created, started, recordJson, owner, ownerPid, generation,
     heartbeat, lease, requested, child, child ? at(-590_000) : "", encrypted);
 }
 
@@ -207,6 +207,41 @@ test("a lost response publishes the durable receipt and retry hook once", async 
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM queue_native_operations").get().n, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM native_recovery_commits").get().n, 1);
   assert.equal(JSON.parse(db.prepare("SELECT record_json FROM opencode_jobs").get().record_json).retryDecisionPendingAt, at(0));
+});
+
+test("a confirmed drained owner is recovered immediately with fresh job and instance leases", async t => {
+  const { db } = await fixture(t, "confirmed-drained-owner");
+  const owner = "drained-bridge";
+  const ownerPid = 1234;
+  const fresh = { owner, ownerPid, lease: at(60_000), heartbeat: at(-10), encrypted: "opaque" };
+  db.prepare("INSERT INTO bridge_instances VALUES (?, ?, ?, ?, ?)").run(owner, ownerPid, at(-1000), at(-10), at(60_000));
+  insertJob(db, "started", "running", { ...fresh, child: process.pid });
+  insertJob(db, "waiting-for-provider", "running", { ...fresh, summary: { maxAttempts: 2 } });
+  insertJob(db, "cancel-requested", "running", { ...fresh, requested: at(-10) });
+  insertJob(db, "different-owner-pid", "running", { ...fresh, ownerPid: 5678 });
+  insertJob(db, "missing-proof", "running", { ...fresh, owner: "foreign" });
+  addLock(db, "started", "released", clock + 1_000_000);
+  addLock(db, "started", "quarantine", Number.MAX_SAFE_INTEGER);
+
+  const retries = [];
+  const runtime = createQueueLeaseRuntime({
+    BRIDGE_INSTANCE_ID: "self", CONFIG: I.CONFIG, QUEUE_JOBS: new Map(), logEvent: () => {},
+    confirmedQueueOwnerExit: (id, pid) => id === owner && pid === ownerPid,
+    propagatePipelineTerminalInTransaction: () => {},
+    scheduleQueueRetryPolicy: (_cwd, id) => retries.push(id),
+    runNativeCore: core,
+  });
+  assert.deepEqual(new Set(await runtime.recoverStaleQueueRecords(db, clock)),
+    new Set(["started", "waiting-for-provider", "cancel-requested"]));
+  assert.deepEqual(await runtime.recoverStaleQueueRecords(db, clock), []);
+  assert.deepEqual(new Set(retries), new Set(["started", "waiting-for-provider"]));
+  const actual = snapshot(db);
+  const rows = new Map(actual.jobs.map(job => [job.job_id, job]));
+  assert.equal(JSON.parse(rows.get("started").record_json).orphanChildProcessAlive, false);
+  assert.equal(rows.get("cancel-requested").status, "cancelled");
+  assert.equal(rows.get("different-owner-pid").status, "running");
+  assert.equal(rows.get("missing-proof").status, "running");
+  assert.deepEqual(actual.locks.map(row => row.run_id), ["quarantine"]);
 });
 
 test("recovery preserves heartbeat, takeover and cancellation committed while the batch is in flight", async t => {
