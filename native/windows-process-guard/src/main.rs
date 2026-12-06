@@ -130,6 +130,58 @@ fn main() {
     let mode = args
         .next()
         .unwrap_or_else(|| fail("missing launch status pipe"));
+    if mode == "--bridge-stdio" {
+        use std::fmt::Write as _;
+        use std::path::PathBuf;
+
+        let (executable, argv) = parse_payload(args).unwrap_or_else(|error| fail(error));
+        let mut nonce = [0u8; 32];
+        getrandom::fill(&mut nonce).unwrap_or_else(|error| fail(error));
+        let mut session = String::with_capacity(nonce.len() * 2);
+        for byte in nonce {
+            write!(&mut session, "{byte:02x}").expect("writing to a String cannot fail");
+        }
+        let job = Job::create(&JobLimits::new().kill_on_close(true)).unwrap_or_else(|error| {
+            fail(format_args!("cannot create the Bridge Job Object: {error}"))
+        });
+        let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
+        let bridge = Launch::new(executable)
+            .args(argv)
+            .env("SEVENAGENT_BRIDGE_DRAIN_ID", &session)
+            .create_no_window(true)
+            .stdin(&stdin)
+            .stdout(&stdout)
+            .stderr(&stderr)
+            .spawn_in_job(&job)
+            .unwrap_or_else(|error| fail(format_args!("cannot start Bridge: {error}")));
+        bridge.wait(None).unwrap_or_else(|error| fail(error));
+        let code = bridge
+            .exit_code()
+            .unwrap_or_else(|error| fail(error))
+            .unwrap_or(GUARD_FAILURE as u32);
+        drop(bridge);
+        // This process owns the session Job Object and its stdio stays open until
+        // the tree has drained, including when a client has killed the inner guards.
+        let _ = job.terminate(code);
+        if matches!(
+            job_drain::wait_until_empty(&job, Duration::from_secs(5)),
+            Ok(true)
+        ) {
+            if let Some(state) = env::var_os("CODEX_OPENCODE_STATE_DIR")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+            {
+                let receipt = state
+                    .join("provider-drain-receipts")
+                    .join(format!("{session}.empty"));
+                let _ = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(receipt);
+            }
+        }
+        process::exit(code as i32);
+    }
     if mode == "--process-table" {
         let include_count = match args.next() {
             None => false,
