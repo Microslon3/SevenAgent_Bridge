@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { v2AgentMetadata, v2BridgeCommand, v2BridgeOutput, v2ModelEvents } from "../lib/opencode-v2.js";
+import { v2AgentMetadata, v2BridgeCommand, v2BridgeOutput, v2ModelEvents, v2OperatorRouteConfig, v2ScopedWorkerConfig, verifyV2ScopedConfig, verifyV2ScopedReader } from "../lib/opencode-v2.js";
+import { attestProviderRoute, RESPONSES_ROUTE_ADAPTER, ROUTE_PROVIDER_ID } from "../lib/provider-route.js";
 import * as v2 from "../lib/opencode-v2.js";
 import { DatabaseSync } from "node:sqlite";
 import { createOpenCodeCommandRuntime } from "../lib/opencode-command.js";
@@ -159,6 +160,8 @@ test("V2 observed model comes from this fresh native session, never the requeste
     assert.equal(JSON.parse(events).properties.info.modelID,"real");
     assert.equal(JSON.parse(events).properties.info.providerID,"observed");
     assert.equal(v2ModelEvents("{}",{XDG_DATA_HOME:root},50),"");
+    const mixed = [{ type: "text", sessionID: "ses_fresh" }, { type: "tool_use", sessionID: "ses_other" }];
+    assert.equal(v2ModelEvents(mixed.map(item => JSON.stringify(item)).join("\n"), { XDG_DATA_HOME: root }, 50, { isolated: true }), "");
     assert.equal(v2ModelEvents(JSON.stringify({type:"text",sessionID:"ses_fresh"}),{XDG_DATA_HOME:root,OPENCODE_DB:":memory:"},50),"");
   } finally { db.close(); await rm(root,{recursive:true,force:true}); }
 });
@@ -168,4 +171,37 @@ test("V2 runtime refuses an upgraded binary before attestation or inference", as
   const result=await runtime.verifyExternalPluginPolicyUnshared();
   assert.equal(result.ok,false);
   assert.equal(result.errorType,"opencode_version_unsupported");
+});
+
+test("scoped V2 routes translate the pinned adapter and retain the existing HTTPS check", () => {
+  const route = { provider: "fixture", model: "model", adapter: RESPONSES_ROUTE_ADAPTER,
+    origin: "https://example.test", basePath: "/v1" };
+  const provider = { package: "@opencode/ai/providers/openai-compatible/responses",
+    settings: { baseURL: "https://example.test/v1" }, models: { model: { name: "Fixture" } } };
+  const config = provider => [{ type: "document", info: { providers: { fixture: provider } } }];
+  const translate = sources => v2OperatorRouteConfig(sources, route);
+  assert.equal(attestProviderRoute([route], route, null, translate(config(provider))).endpoint.href,
+    "https://example.test/v1/responses");
+  assert.equal(translate([...config(provider), ...config(provider)]), null);
+  assert.throws(() => attestProviderRoute([route], route, null, translate(config({ ...provider,
+    settings: { baseURL: "https://unapproved.example/v1" },
+  }))), { errorType: "provider_route_origin_rejected" });
+});
+
+test("scoped V2 attestation requires the isolated config and exact effective read grants", () => {
+  const agent = "reviewer";
+  const metadata = { provider: ROUTE_PROVIDER_ID, model: "model", variant: "low", mode: "all" };
+  const configDir = path.resolve("config");
+  const files = ["src/allowed.txt"];
+  const config = v2ScopedWorkerConfig({ agent, metadata, route: { model: "model", adapter: RESPONSES_ROUTE_ADAPTER },
+    baseURL: "http://127.0.0.1:12345/v1", files });
+  const model = { providerID: metadata.provider, model: metadata.model, variant: metadata.variant };
+  const source = { type: "document", info: { ...config, model, agents: { [agent]: { ...config.agents[agent], model } } } };
+  assert.equal(verifyV2ScopedConfig([{ type: "directory", path: configDir }, source], config, agent, metadata, configDir), true);
+  assert.equal(verifyV2ScopedConfig([source, source], config, agent, metadata, configDir), false);
+  const permission = { action: "read", resource: "*", effect: "allow" };
+  const observed = { id: agent, mode: metadata.mode, model: { ...model, id: model.model } };
+  const attest = rules => verifyV2ScopedReader(v2AgentMetadata({ ...observed, permissions: rules }, { read: true }), agent, metadata, files);
+  assert.equal(attest(config.agents[agent].permissions), true);
+  assert.equal(attest([...config.agents[agent].permissions, permission]), false);
 });

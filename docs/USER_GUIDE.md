@@ -191,8 +191,9 @@ metadata. It rejects missing files, directories, patterns, symbolic links,
 junctions, hard links and project instruction files. A read scope conflicting with
 a forbidden path is rejected before the worker starts.
 
-The supported worker is OpenCode 1.18.32. Before launch, Bridge checks that its
-effective file policy denies by default and allows the listed files through
+Bridge supports OpenCode 1.18.32 and the plugin-free OpenCode 2.2.2 worker on an
+approved provider route. Before launch, Bridge checks that the effective file
+policy denies by default and allows the listed files through
 `read`. Shell, Git tools, search, delegation, skills and external tools are
 unavailable in this mode. Request additional file paths explicitly when needed.
 The boundary covers model tool access in the verified OpenCode version and relies
@@ -200,7 +201,7 @@ on the locally trusted executable and provider adapter.
 
 An omitted or empty read list retains the existing whole-project review behavior
 for ordinary readers. Supply a nonempty list for file-level isolation. External
-runners, contractor mode and OpenCode V2 cannot execute a file-scoped read. Write
+runners and contractor mode cannot execute a file-scoped read. Write
 jobs continue to apply their write scope and worktree rules.
 
 ### Strict provider routes
@@ -228,6 +229,11 @@ and set `"basePath"` to the canonical path of the declared base URL, such as
 `"/v1"`. Bridge forwards to that prefix plus `/responses`, disables response
 storage and accepts self-contained text and local function calls. A Chat
 Completions route can also set `basePath` to pin its API prefix.
+For OpenCode 2.2.2, declare the provider under `providers`, setting
+`package` to `@opencode/ai/providers/openai-compatible/responses` for
+Responses or `@opencode/ai/providers/openai-compatible` for Chat Completions.
+Declare the approved HTTPS address in `settings.baseURL`. Keep the Bridge route
+entries and their adapter values the same as for V1.
 For OpenCode Go, pin `https://opencode.ai` and `/inference/go/openai/v1`
 and set `apiKeyEnv` to the variable holding the workspace's Console API key.
 Bridge identifies itself and sends a stable session ID for that worker run.
@@ -253,10 +259,12 @@ starts and `provider.route_transport` after execution. These events contain the
 approved origin and request counts. Credentials, request bodies, URL paths and
 redirect destinations stay out of these events.
 
-This mode supports direct and queued read jobs with concrete `scope.read` files
-in OpenCode 1.18.32. Managed roles with unrestricted `read`, `glob` and `grep`
-permissions can also read the repository with those tools. A read job with
-forbidden paths must enumerate its permitted files in `scope.read`.
+This mode supports read jobs with concrete `scope.read` files. For OpenCode
+2.2.2, Bridge reads the observed provider and model from the worker's private
+SQLite session before deleting the temporary workspace and database. A V2
+scoped job must have matching session evidence. OpenCode 1.18.32 also supports
+repository-wide read jobs with attested `read`, `glob` and `grep` permissions.
+A read job with forbidden paths must enumerate its permitted files in `scope.read`.
 
 Managed writers can run directly or from the queue with `allowedEdits` and a
 Bridge worktree. Set `CODEX_OPENCODE_WORKTREE_MODE=write` or `all` to create one

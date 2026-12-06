@@ -14,7 +14,7 @@ import { closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mk
 import { freemem, homedir, tmpdir, totalmem, userInfo } from "node:os";
 import { promisify } from "node:util";
 import path from "node:path";
-import { v2BridgeCommand, v2BridgeOutput } from "./lib/opencode-v2.js";
+import { V2_GATEWAY_KEY_ENV, V2_SCOPED_VERSION, v2BridgeCommand, v2BridgeOutput, v2OperatorRouteConfig, v2ScopedWorkerConfig, verifyV2ScopedConfig, verifyV2ScopedReader } from "./lib/opencode-v2.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createDirectRunAudit, directRunMetrics } from "./bin/direct-run-audit.js";
 import { runBuilderModelFallback, sumOpenCodeUsage } from "./bin/builder-model-fallback.js";
@@ -28,7 +28,7 @@ import { isGitExecutable } from "./lib/git-executable.js";
 import { checkPrivateProjectDirectory } from "./lib/state/project-paths.js";
 import { runTrustedGit } from "./lib/git-control.js";
 import { SCOPED_OPENCODE_VERSION, projectReadScope, repositoryReadPolicy, repositoryReadToolsAllowed, repositoryWriterPolicy, scopedReadPolicy, verifyRepositoryReader, verifyRepositoryWriter, verifyScopedReader } from "./lib/scoped-read.js";
-import { ROUTE_PROVIDER_ID, attestProviderRouteAsync, bindProviderRoutePolicy, startProviderRouteGateway, verifyProviderRouteWorkerConfigAsync } from "./lib/provider-route.js";
+import { ROUTE_PROVIDER_ID, attestProviderRouteAsync, bindProviderRoutePolicy, selectApprovedProviderRoute, startProviderRouteGateway, verifyProviderRouteWorkerConfigAsync } from "./lib/provider-route.js";
 import { usageBudgetJobKey } from "./lib/usage-budget.js";
 import { binaryTextFilesInPatch, patchFileEntries, diffStatFromPatch, createNativeGitPatchInspector } from "./lib/git-patch.js";
 import { createNativeCoreRunner } from "./lib/native-core.js";
@@ -1025,8 +1025,8 @@ function buildOpenCodeEnv(extra = {}, { sanitized = false } = {}) {
   return env;
 }
 
-async function createIsolatedOpenCodeRuntime({ requireAuth = false } = {}) {
-  if (CONFIG.openCodeCliMajor === "2") {
+async function createIsolatedOpenCodeRuntime({ requireAuth = false, scopedV2 = false } = {}) {
+  if (CONFIG.openCodeCliMajor === "2" && !scopedV2) {
     throw Object.assign(new Error("Sanitized OpenCode V2 execution is unsupported: native credential isolation and runtime model evidence are not attested. Use an explicitly configured compatible V1 sanitized reader; no credentials were read or copied."), { errorType: "sanitized_v2_unsupported" });
   }
   const authEnv = requireAuth ? await selectSanitizedOpenCodeAuth({ provider: MCP_SANITIZED_READER_PROFILE.provider,
@@ -1065,6 +1065,13 @@ async function createIsolatedOpenCodeRuntime({ requireAuth = false } = {}) {
     env.OPENCODE_DISABLE_LSP_DOWNLOAD = "true";
     env.OPENCODE_DISABLE_MODELS_FETCH = "true";
     env.OPENCODE_DISABLE_AUTOUPDATE = "true";
+    if (scopedV2) {
+      // The worker has no login or operator data. Its SQLite is only for this run.
+      delete env.OPENCODE_DB;
+      env.LOCALAPPDATA = home;
+      env.APPDATA = home;
+      return { root, env, authEnv };
+    }
     env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
       plugin: [],
       mcp: {},
@@ -2195,8 +2202,14 @@ async function safeOpenCodeCommand(args, cwd, timeoutMs = 1000 * 30, { forcePure
 }
 
 async function createAttestedOpenCodeRuntime({ cwd, agent, metadata, readScope, routedWriter, routedSanitizedReader, routes, modelRequirement, signal }) {
-  if (CONFIG.openCodeCliMajor === "2") throw new Error("Attested worker permissions require OpenCode V1 " + SCOPED_OPENCODE_VERSION + ".");
-  const runtime = await createIsolatedOpenCodeRuntime();
+  const scopedV2 = CONFIG.openCodeCliMajor === "2";
+  if (scopedV2 && (!readScope || !routes || routedWriter || routedSanitizedReader)) {
+    throw new Error("OpenCode V2 attestation requires explicit scope.read and an approved provider route.");
+  }
+  if (scopedV2 && (await verifyExternalPluginPolicy(cwd)).mode !== "pure") {
+    throw new Error("OpenCode V2 scoped workers require the plugin-free worker profile.");
+  }
+  const runtime = await createIsolatedOpenCodeRuntime({ scopedV2 });
   try {
     const operatorEnv = buildOpenCodeEnv({}, { sanitized: routedSanitizedReader });
     // Sanitized route discovery reads trusted configuration with private data and cache paths.
@@ -2209,8 +2222,10 @@ async function createAttestedOpenCodeRuntime({ cwd, agent, metadata, readScope, 
     } : operatorEnv;
     const timeout = CONFIG.attestationCommandTimeoutMs;
     const version = await safeOpenCodeCommand(["--version"], cwd, timeout, { forcePure: true, runtimeContext: { env: normal } });
-    if (version.exitCode !== 0 || version.stdout.trim() !== SCOPED_OPENCODE_VERSION) {
-      throw new Error("Attested worker permissions require OpenCode " + SCOPED_OPENCODE_VERSION + ".");
+    const expectedVersion = scopedV2 ? V2_SCOPED_VERSION : SCOPED_OPENCODE_VERSION;
+    const observedVersion = scopedV2 ? version.stdout.trim().replace(/^opencode v/, "") : version.stdout.trim();
+    if (version.exitCode !== 0 || observedVersion !== expectedVersion) {
+      throw new Error("Attested worker permissions require OpenCode " + expectedVersion + ".");
     }
     signal?.throwIfAborted();
     const source = await safeOpenCodeCommand(["debug", "config"], cwd, timeout, { forcePure: true, runtimeContext: { env: normal } });
@@ -2218,6 +2233,12 @@ async function createAttestedOpenCodeRuntime({ cwd, agent, metadata, readScope, 
     let config;
     try { config = JSON.parse(source.stdout); }
     catch { throw new Error("Could not verify the operator's provider configuration for the isolated worker."); }
+    if (scopedV2) {
+      const selectedRoute = selectApprovedProviderRoute(routes, metadata, modelRequirement);
+      config = v2OperatorRouteConfig(config, selectedRoute);
+      if (!config) throw Object.assign(new Error("The OpenCode V2 provider adapter or model differs from the approved route."),
+        { errorType: "provider_route_adapter_rejected" });
+    }
     if (config?.disabled_providers?.includes(metadata.provider)
       || (config?.enabled_providers && !config.enabled_providers.includes(metadata.provider))) {
       throw new Error("The worker's provider is disabled in the operator configuration.");
@@ -2289,6 +2310,31 @@ async function createAttestedOpenCodeRuntime({ cwd, agent, metadata, readScope, 
         },
       };
       runtime.workerMetadata = workerMetadata;
+    }
+    if (scopedV2) {
+      // V2 FileAccess evaluates reads inside its worktree by their relative resource.
+      const files = patterns.map(pattern => pattern.split(path.sep).join("/"));
+      const configDir = path.join(env.XDG_CONFIG_HOME, "opencode");
+      await mkdir(configDir, { recursive: true, mode: 0o700 });
+      const workerConfig = v2ScopedWorkerConfig({ agent, metadata: workerMetadata, route,
+        baseURL: runtime.routeGateway.baseURL, files });
+      env.OPENCODE_CONFIG_DIR = configDir;
+      env.OPENCODE_CONFIG_CONTENT = JSON.stringify(workerConfig);
+      env.OPENCODE_TEST_HOME = env.HOME;
+      env[V2_GATEWAY_KEY_ENV] = runtime.routeGateway.token;
+      runtime.env = env;
+      runtime.workspace = workspace;
+      runtime.attestProvider = async () => {
+        const probe = await safeOpenCodeCommand(["debug", "config"], workspace, timeout, { forcePure: true, runtimeContext: runtime });
+        try { return probe.exitCode === 0 && verifyV2ScopedConfig(JSON.parse(probe.stdout), workerConfig, agent, workerMetadata, configDir); }
+        catch { return false; }
+      };
+      runtime.attest = async () => {
+        const probe = await safeOpenCodeCommand(["debug", "agent", agent], workspace, timeout, { forcePure: true, runtimeContext: runtime });
+        try { return probe.exitCode === 0 && verifyV2ScopedReader(JSON.parse(probe.stdout), agent, workerMetadata, files); }
+        catch { return false; }
+      };
+      return runtime;
     }
     env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
       plugin: [],
