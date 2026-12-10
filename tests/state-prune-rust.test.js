@@ -58,6 +58,13 @@ test("native pruning expires locks and removes old retained rows", async t => {
         VALUES ('job-old', 'root', 'completed', 'builder', 'read', '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z', '{}', '2000-01-01T00:00:00.000Z');
       INSERT INTO opencode_jobs (job_id, cwd, status, agent, mode, created_at, finished_at, record_json, updated_at)
         VALUES ('job-child', 'root', 'completed', 'builder', 'read', '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z', '{}', '2000-01-01T00:00:00.000Z');
+      INSERT INTO opencode_jobs (job_id, cwd, status, agent, mode, created_at, record_json, owner_generation, child_process_id)
+        VALUES ('job-running', 'root', 'running', 'builder', 'write', '2000-01-01T00:00:00.000Z', '{}', 'gen', 1234);
+      INSERT INTO locks (normalized_path, owner_agent, acquisition_origin, run_id, token, lock_mode, expires_at, created_at)
+        VALUES ('protected', 'builder', 'internal', 'run-protected', 'token', 'write', 1, 1),
+          ('other', 'builder', 'internal', 'run-other-generation', 'token', 'write', 1, 1);
+      INSERT INTO queue_job_locks VALUES ('run-protected', 'job-running', 'gen'),
+        ('run-other-generation', 'job-running', 'previous-gen');
       INSERT INTO opencode_pipeline_children VALUES ('pipe-active', 0, 'job-child', '2000-01-01T00:00:00.000Z');
       INSERT INTO integration_operations (operation_id, cwd, pipeline_id, owner_instance_id, owner_generation, status, target_head, target_state_sha256, pre_index_sha256, patch_sha256, source_base_commit, source_state_sha256, contract_sha256, affected_paths_json, created_at, updated_at, finished_at)
         VALUES ('op-old', 'root', '', 'bridge', 'gen', 'committed', '', '', '', '', '', '', '', '[]', '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z');
@@ -69,7 +76,7 @@ test("native pruning expires locks and removes old retained rows", async t => {
   assert.equal(outcome.ok, true);
   const check = open(dbPath);
   try {
-    assert.equal(check.prepare("SELECT COUNT(*) AS count FROM locks").get().count, 0);
+    assert.deepEqual(check.prepare("SELECT run_id FROM locks").all().map(row => row.run_id), ["run-protected"]);
     assert.equal(check.prepare("SELECT status FROM runs WHERE run_id='run-old'").get().status, "expired");
     assert.equal(check.prepare("SELECT COUNT(*) AS count FROM runs WHERE run_id='run-released'").get().count, 0);
     assert.equal(check.prepare("SELECT COUNT(*) AS count FROM changed_files").get().count, 1);
@@ -81,7 +88,7 @@ test("native pruning expires locks and removes old retained rows", async t => {
     assert.equal(check.prepare("SELECT COUNT(*) AS count FROM integration_operation_files").get().count, 0);
     assert.equal(check.prepare("SELECT COUNT(*) AS count FROM consumed_integration_previews").get().count, 0);
     assert.equal(check.prepare("SELECT COUNT(*) AS count FROM worktree_artifacts").get().count, 0);
-    assert.equal(check.prepare("SELECT COUNT(*) AS count FROM queue_job_locks").get().count, 0);
+    assert.deepEqual(check.prepare("SELECT lock_id FROM queue_job_locks").all().map(row => row.lock_id), ["run-protected"]);
   } finally { check.close(); }
 });
 

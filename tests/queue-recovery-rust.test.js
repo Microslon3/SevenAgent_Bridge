@@ -79,7 +79,7 @@ function addLock(db, job, id, expiresAt, generation = "generation") {
 }
 
 function seed(db, cancelled) {
-  insertJob(db, "abandoned", "running", { child: process.pid, requested: cancelled ? at(-1000) : "",
+  insertJob(db, "abandoned", "running", { requested: cancelled ? at(-1000) : "",
     summary: { lockId: "ordinary", task: "fixture private text" } });
   insertJob(db, "queued-sibling", "held", { encrypted: "opaque", lease: null });
   insertJob(db, "running-sibling", "testing", { lease: at(60_000) });
@@ -139,10 +139,39 @@ test("Rust and Node commit the same interruption or cancellation, pipeline and l
     assert.equal(actual.jobs.find(row => row.job_id === "snapshot-start-wins").status, "cancelled");
     assert.deepEqual(actual.locks.map(row => row.run_id), ["another-generation", "quarantine"]);
     const record = JSON.parse(actual.jobs.find(row => row.job_id === "abandoned").record_json);
-    assert.equal(record.orphanChildProcessId, process.pid);
+    assert.equal(record.orphanChildProcessAlive, false);
     assert.equal(record.task, undefined);
     assert.equal(record.taskSha256.length, 64);
   }
+});
+
+test("an observed live orphan retains its scope with a native v1 helper enabled", async t => {
+  const { db } = await fixture(t, "recovery-live-orphan");
+  insertJob(db, "abandoned", "running", { child: process.pid, summary: { lockId: "ordinary" } });
+  addLock(db, "abandoned", "ordinary", clock + 1_000_000);
+  addLock(db, "abandoned", "association", clock + 1_000_000);
+  addLock(db, "abandoned", "other-generation", clock + 1_000_000, "new-owner");
+  installReceiptTrace(db);
+  const kill = process.kill;
+  let probes = 0;
+  process.kill = (pid, signal) => {
+    if (pid === process.pid && signal === 0 && ++probes > 1) {
+      throw Object.assign(new Error("the fixture root exited"), { code: "ESRCH" });
+    }
+    return kill(pid, signal);
+  };
+  try { assert.deepEqual(await I.recoverStaleQueueRecords(db, clock), ["abandoned"]); }
+  finally { process.kill = kill; }
+  assert.ok(probes > 0);
+  assert.deepEqual(await I.recoverStaleQueueRecords(db, clock), []);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM native_recovery_commits").get().n, 0);
+  const actual = snapshot(db);
+  assert.deepEqual(actual.locks.map(row => [row.run_id, row.expires_at]), [
+    ["association", Number.MAX_SAFE_INTEGER], ["ordinary", Number.MAX_SAFE_INTEGER],
+    ["other-generation", clock + 1_000_000],
+  ]);
+  assert.equal(JSON.parse(actual.jobs[0].record_json).orphanChildProcessId, process.pid);
+  assert.equal(actual.associations.length, 3);
 });
 
 test("recovery materializes snapshots only for candidates and bounds each batch", async t => {

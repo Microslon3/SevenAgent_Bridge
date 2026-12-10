@@ -128,6 +128,90 @@ test("Q-018 registry: every active queue status protects its claim from recovery
   }
 });
 
+async function verifyOrphanWorktreeRecovery({ rootAlive }) {
+  const cwd = await repo("orphan-tree");
+  const source = await retained(cwd);
+  const owner = "orphan-tree-owner";
+  const { stdout } = await execFileAsync(process.execPath, ["-p", "process.pid"], { windowsHide: true });
+  const previousPid = Number(stdout.trim());
+  const previousSession = "a".repeat(64);
+  const previousInstance = `${previousPid}-${Date.now()}-${previousSession}`;
+  const expiredAt = new Date(Date.now() - I.CONFIG.queueStaleAfterMs - 1000).toISOString();
+  await queueOwner(cwd, owner);
+  assert.equal((await claim(source, owner)).ok, true);
+  const held = await I.acquireHardLock({ cwd, agent: "builder", paths: ["src/seed.txt"] });
+  assert.equal(held.ok, true, JSON.stringify(held));
+  await database(cwd, db => {
+    db.prepare(`UPDATE opencode_jobs SET lease_expires_at = ?, owner_generation = 'fixture-generation',
+      owner_instance_id = ?, owner_process_id = ?,
+      child_process_id = ?, child_process_started_at = ?, record_json = ? WHERE job_id = ?`)
+      .run(expiredAt, previousInstance, previousPid, rootAlive ? process.pid : previousPid, expiredAt, JSON.stringify({ lockId: held.lock.id }), owner);
+    db.prepare("INSERT INTO queue_job_locks VALUES (?, ?, 'fixture-generation')").run(held.lock.id, owner);
+    db.prepare("UPDATE locks SET expires_at = 1 WHERE run_id = ?").run(held.lock.id);
+  });
+  const premature = await I.acquireHardLock({ cwd, agent: "builder", paths: ["src/seed.txt"] });
+  assert.equal(premature.ok, false, "TTL cleanup cannot hand protected paths to another job");
+  assert.equal(premature.conflict?.lockId, held.lock.id);
+  await database(cwd, db => {
+    assert.deepEqual(I.reconcileStaleQueueRecords(db), [owner]);
+    assert.deepEqual(I.reconcileStaleQueueRecords(db), []);
+    const row = db.prepare("SELECT status, record_json FROM opencode_jobs WHERE job_id = ?").get(owner);
+    assert.equal(row.status, "interrupted");
+    assert.equal(JSON.parse(row.record_json).orphanChildProcessAlive, rootAlive);
+    assert.equal(JSON.parse(row.record_json).orphanProtectionPending, true);
+  });
+  await I.recoverStaleWorktreeClaims(cwd);
+  await I.recoverStaleWorktreeClaims(cwd);
+  assert.equal((await artifact(cwd, source.worktreePath)).status, "in_use");
+  for (const result of await Promise.all([claim(source, "competitor-a"), claim(source, "competitor-b")])) {
+    refusal(result, "worktree_in_use");
+  }
+  const quarantine = await database(cwd, db => db.prepare("SELECT expires_at FROM locks WHERE run_id = ?").get(held.lock.id));
+  assert.equal(quarantine?.expires_at, Number.MAX_SAFE_INTEGER);
+  assert.equal((await I.quarantineHardLock(held.lock, JSON.stringify({ complete: false, pids: [previousPid], recordedAt: Date.now() }))).ok, true);
+  const updated = await database(cwd, db => db.prepare("SELECT containment FROM runs WHERE run_id = ?").get(held.lock.id));
+  assert.equal(JSON.parse(updated.containment).queueOwner.instanceId, previousInstance);
+  assert.equal((await I.releaseHardLock(held.lock.id, held.lock.token, held.lock.paths, cwd)).ok, false);
+  assert.equal((await release(source, owner)).ok, false);
+  assert.equal((await artifact(cwd, source.worktreePath)).status, "in_use");
+  assert.equal((await I.acquireHardLock({ cwd, agent: "builder", paths: ["src/seed.txt"] })).ok, false);
+  assert.equal((await I.requeueQueueJob({ cwd, jobId: owner })).errorType, "requeue_orphan_child_alive");
+  // An exited PID alone says nothing about the rest of the original process tree.
+  await database(cwd, db => db.prepare(`UPDATE opencode_jobs SET record_json = json_set(record_json,
+    '$.orphanChildProcessId', ?), revision = revision + 1 WHERE job_id = ?`).run(previousPid, owner));
+  assert.equal((await I.requeueQueueJob({ cwd, jobId: owner })).errorType, "requeue_orphan_child_alive");
+
+  if (process.platform === "win32") {
+    const receipts = path.join(I.effectiveBridgeStateDirectory(), "provider-drain-receipts");
+    await mkdir(receipts, { recursive: true });
+    const receipt = path.join(receipts, `queue-${previousPid}-${previousSession}.empty`);
+    await writeFile(receipt, "incomplete");
+    await I.reconcileQueueStateAtStartup();
+    assert.equal((await artifact(cwd, source.worktreePath)).status, "in_use");
+    await writeFile(receipt, "");
+    await I.reconcileQueueStateAtStartup();
+    await rm(receipt);
+    await I.reconcileQueueStateAtStartup();
+    const remaining = await database(cwd, db => db.prepare("SELECT 1 FROM locks WHERE run_id = ?").get(held.lock.id));
+    assert.equal(remaining, undefined);
+    assert.equal((await artifact(cwd, source.worktreePath)).status, "retained");
+    assert.equal((await I.requeueQueueJob({ cwd, jobId: owner })).errorType, "requeue_request_not_stored");
+    const replacement = await I.acquireHardLock({ cwd, agent: "builder", paths: ["src/seed.txt"] });
+    assert.equal(replacement.ok, true, JSON.stringify(replacement));
+    await I.releaseHardLock(replacement.lock.id, replacement.lock.token, replacement.lock.paths, cwd);
+    const newOwners = ["after-drain-a", "after-drain-b"];
+    for (const id of newOwners) await queueOwner(cwd, id);
+    const outcomes = await Promise.all(newOwners.map(id => claim(source, id)));
+    assert.equal(outcomes.filter(result => result.ok).length, 1);
+    const winner = outcomes[0].ok ? 0 : 1;
+    refusal(outcomes[1 - winner], "worktree_in_use");
+    await release(source, newOwners[winner]);
+  }
+}
+
+test("issue #29 registry: an interrupted queue job keeps its worktree and protected paths", () => verifyOrphanWorktreeRecovery({ rootAlive: true }));
+test("issue #29 registry: an exited Windows supervisor still requires a drain receipt", () => verifyOrphanWorktreeRecovery({ rootAlive: false }));
+
 test("Q-018 registry: a started direct run requires a live bridge owner", async () => {
   const cwd = await repo("direct-live");
   const source = await retained(cwd);
