@@ -54,16 +54,6 @@ fn open_db(path: &str) -> rusqlite::Result<Connection> {
 fn prune_inner(request: &StatePruneRequest) -> rusqlite::Result<Value> {
     let mut db = open_db(&request.db_path)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let mut expired_runs = Vec::new();
-    {
-        let mut statement =
-            tx.prepare("SELECT DISTINCT run_id FROM locks WHERE expires_at <= ?1")?;
-        let rows = statement.query_map([request.now_ms], |row| row.get::<_, String>(0))?;
-        for row in rows {
-            expired_runs.push(row?);
-        }
-    }
-    let expired_locks = tx.execute("DELETE FROM locks WHERE expires_at <= ?1", [request.now_ms])?;
     let has_queue_locks: bool = tx
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='queue_job_locks'",
@@ -72,6 +62,37 @@ fn prune_inner(request: &StatePruneRequest) -> rusqlite::Result<Value> {
         )
         .optional()?
         .is_some();
+    let has_worker_binding = has_queue_locks
+        && tx.query_row(
+            "SELECT COUNT(*) = 2 FROM pragma_table_info('opencode_jobs')
+         WHERE name IN ('owner_generation', 'child_process_id')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+    // Match expireLocksFromDb: an expired lease can still protect a launched worker.
+    let still_owned = if has_worker_binding {
+        "AND NOT EXISTS (
+           SELECT 1 FROM queue_job_locks AS binding JOIN opencode_jobs AS job
+             ON job.job_id = binding.job_id AND job.owner_generation = binding.owner_generation
+           WHERE binding.lock_id = locks.run_id AND job.child_process_id > 0
+             AND job.status IN ('running', 'validating', 'reviewing', 'testing')
+         )"
+    } else {
+        ""
+    };
+    let (expired_locks, expired_runs) = {
+        let mut statement = tx.prepare(&format!(
+            "DELETE FROM locks WHERE expires_at <= ?1 {still_owned} RETURNING run_id"
+        ))?;
+        let rows = statement.query_map([request.now_ms], |row| row.get::<_, String>(0))?;
+        let mut count = 0;
+        let mut runs = std::collections::BTreeSet::new();
+        for row in rows {
+            count += 1;
+            runs.insert(row?);
+        }
+        (count, runs)
+    };
     if has_queue_locks && !expired_runs.is_empty() {
         for run_id in &expired_runs {
             tx.execute(

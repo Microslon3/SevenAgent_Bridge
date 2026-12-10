@@ -1697,7 +1697,11 @@ const { processTable, processDescendants, containmentRecord, recordedProcessStil
   CONFIG,
 });
 
-const { providerQuarantineReclaimAt, reclaimProvenGoneProviderQuarantines, reclaimProvenGoneLockQuarantines, lockQuarantineReclaimAt, reclaimLockQuarantinesForRoot, quarantineProviderLease, providerKeyForMetadata, modelPauseKeyForMetadata, providerKeyLikePattern, providerCapacitySnapshot } = createProviderQuarantineRuntime({ BRIDGE_INSTANCE_ID, CONFIG, applyRuntimeConcurrency, providerLimitForKey, closeDb, containmentStillPossible, describeConcurrencyLimits, logEvent, openLockDb, openProviderLeaseDb, readRuntimeConcurrencyRows });
+function queueOwnerTreeDrained(instance, pid) {
+  return process.platform === "win32" && confirmedQueueOwnerExit(effectiveBridgeStateDirectory(), instance, pid);
+}
+
+const { providerQuarantineReclaimAt, reclaimProvenGoneProviderQuarantines, reclaimProvenGoneLockQuarantines, lockQuarantineReclaimAt, reclaimLockQuarantinesForRoot, quarantineProviderLease, providerKeyForMetadata, modelPauseKeyForMetadata, providerKeyLikePattern, providerCapacitySnapshot } = createProviderQuarantineRuntime({ BRIDGE_INSTANCE_ID, CONFIG, applyRuntimeConcurrency, providerLimitForKey, closeDb, confirmedQueueOwnerExit: queueOwnerTreeDrained, containmentStillPossible, describeConcurrencyLimits, logEvent, openLockDb, openProviderLeaseDb, readRuntimeConcurrencyRows });
 
 function summarizeStderr(stderr) {
   return (stderr || "")
@@ -3029,6 +3033,7 @@ const { attachRetainedWorktree, claimRetainedWorktree, releaseRetainedWorktreeCl
   CONFIG,
   inspectNativeGitPatch,
   processIsAlive: (...args) => processIsAlive(...args),
+  confirmedQueueOwnerExit: queueOwnerTreeDrained,
   inspectWorktreeSourceIdentity: (...args) => inspectWorktreeSourceIdentity(...args),
   continuedWorktreeSummary,
   effectiveBridgeStateDirectory,
@@ -3093,7 +3098,7 @@ const { lockPaths, conflictsWithActiveLock, makeLockId, makeLockToken, lockTable
 const statePruneTimes = new Map();
 
 const { reconcileStaleQueueRecords, recoverStaleQueueRecords, releaseQueueJobLocks, processIsAlive, renewPersistedQueueRecordLease, createQueueWaitOwnershipProbe, QUEUE_PRE_EXECUTION_STATUSES, reacquirePersistedQueueRecordLease, queueOwnershipLossError, clearQueueLeaseFence, loseQueueOwnership, resetQueueLeaseFence, noteQueueLeaseRenewalFailure, assertQueueRecordDurableOwnership, renewQueueRecordDurableOwnership, heartbeatKnownQueueState, ensureQueueHeartbeatTimer, pruneInMemoryState, sqliteUsedBytes, stateCapacityError, prunePersistedState, prunePersistedStateAsync, maintainKnownStateDatabases, ensureStateMaintenanceTimer } = createQueueLeaseRuntime({
-  confirmedQueueOwnerExit: (instance, pid) => process.platform === "win32" && confirmedQueueOwnerExit(effectiveBridgeStateDirectory(), instance, pid),
+  confirmedQueueOwnerExit: queueOwnerTreeDrained,
   wakeQueue: () => scheduleQueue(), BRIDGE_INSTANCE_ID, CONFIG, KNOWN_STATE_DB_PATHS, PIPELINE_RUNS, QUEUE_JOBS, closeDb, effectiveQueueMode, expireLocksFromDb, foreignQueueWorkerPresence: (dbPath) => foreignQueueWorkerPresence(dbPath), logEvent, openLockDb, openQueueReadDb, propagatePipelineTerminalInTransaction, runNativeCore: runBridgeNativeCore, scheduleQueueRetryPolicy: (...args) => scheduleQueueRetryPolicy(...args), stateDbPath, statePruneTimes, statePruneNative });
 
 
@@ -4261,6 +4266,7 @@ const {
   jobInputShape,
   recordMatchesProject,
   processIsAlive,
+  confirmedQueueOwnerExit: queueOwnerTreeDrained,
   enqueueQueueJob,
   queueRetryNative,
   queueRequeueNative,
@@ -5085,7 +5091,7 @@ function retryDeferredByOrphans(db, dbPath) {
   // Keep this predicate identical to the additive partial index. CASE guards each JSON
   // operation independently: malformed retained summaries cannot abort index creation/scans.
   const query = db.prepare(`
-    SELECT job_id, cwd, record_json FROM opencode_jobs INDEXED BY opencode_jobs_retry_decision_idx
+    SELECT job_id, cwd, record_json, owner_instance_id, owner_process_id FROM opencode_jobs INDEXED BY opencode_jobs_retry_decision_idx
     WHERE status IN ('failed', 'interrupted') AND request_encrypted IS NOT NULL AND request_encrypted <> ''
       AND (cancellation_requested_at IS NULL OR cancellation_requested_at = '')
       AND json_type(CASE WHEN json_valid(record_json) THEN record_json ELSE '{}' END) = 'object'
@@ -5118,7 +5124,9 @@ function retryDeferredByOrphans(db, dbPath) {
     }
     let summary = {};
     try { summary = JSON.parse(row.record_json || "{}"); } catch { continue; }
-    if (summary.orphanChildProcessAlive && processIsAlive(Number(summary.orphanChildProcessId || 0))) {
+    const orphanPending = summary.orphanProtectionPending || (summary.orphanChildProcessAlive
+      && (summary.worktreePath || summary.lockId || processIsAlive(Number(summary.orphanChildProcessId || 0))));
+    if (orphanPending && !queueOwnerTreeDrained(row.owner_instance_id, row.owner_process_id)) {
       waiting = true;
       continue;
     }

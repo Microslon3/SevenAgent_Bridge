@@ -131,10 +131,10 @@ test("state schema support is probed once before sharing the resident process", 
 test("state prune support is probed once before sharing the resident process", async (t) => {
   const { run, starts, oneShots } = fixture(t);
   await run("--git-patch-v1", patch);
-  const first = await run("--state-prune-v1", statePrune);
+  const first = await run("--state-prune-v2", statePrune);
   assert.equal(first.ok, false);
-  assert.deepEqual(await run("--state-prune-v1", statePrune), first);
-  assert.deepEqual(oneShots, ["--state-prune-v1"]);
+  assert.deepEqual(await run("--state-prune-v2", statePrune), first);
+  assert.deepEqual(oneShots, ["--state-prune-v2"]);
   assert.equal(starts.length, 1);
 });
 
