@@ -27,7 +27,7 @@ import { buildTrustedGitEnv as sharedTrustedGitEnv, gitControlDirectories as sha
 import { isGitExecutable } from "./lib/git-executable.js";
 import { checkPrivateProjectDirectory } from "./lib/state/project-paths.js";
 import { runTrustedGit } from "./lib/git-control.js";
-import { SCOPED_OPENCODE_VERSION, projectReadScope, repositoryReadPolicy, repositoryReadToolsAllowed, repositoryWriterPolicy, scopedReadPolicy, verifyRepositoryReader, verifyRepositoryWriter, verifyScopedReader } from "./lib/scoped-read.js";
+import { SCOPED_OPENCODE_VERSION, projectReadScope, readVerifiedRegularFile, repositoryReadPolicy, repositoryReadToolsAllowed, repositoryWriterPolicy, scopedReadPolicy, verifyRepositoryReader, verifyRepositoryWriter, verifyScopedReader } from "./lib/scoped-read.js";
 import { ROUTE_PROVIDER_ID, attestProviderRouteAsync, bindProviderRoutePolicy, selectApprovedProviderRoute, startProviderRouteGateway, verifyProviderRouteWorkerConfigAsync } from "./lib/provider-route.js";
 import { usageBudgetJobKey } from "./lib/usage-budget.js";
 import { binaryTextFilesInPatch, patchFileEntries, diffStatFromPatch, createNativeGitPatchInspector } from "./lib/git-patch.js";
@@ -2458,7 +2458,7 @@ async function assertNoLinkedPath(absolutePath, label = "Path") {
     current = path.join(current, segment);
     const details = await lstat(current);
     if (details.isSymbolicLink()) {
-      throw new Error(`${label} traverses a symbolic link or junction: ${current}`);
+      throw Object.assign(new Error(`${label} traverses a symbolic link or junction: ${current}`), { code: "LINKED_PATH" });
     }
   }
 }
@@ -2586,6 +2586,24 @@ const {
 
 const { readAgentDefinition, buildSubagentProxyPrompt, resolveAgent } = createAgentResolutionRuntime({ DEFAULT_SUBAGENT_PROXY_AGENT, MCP_CONTRACTOR_ORCHESTRATOR_AGENT, MCP_ORCHESTRATOR_AGENT, MCP_SANITIZED_READER_AGENT, OPENCODE_AGENT_DIR, ORCHESTRATOR_AGENT_ALIASES, availableAgentLabels, debugAgentExists, listAvailableAgents, normalizeOrchestratorModeValue: (...args) => normalizeOrchestratorModeValue(...args), sanitizeAgentName });
 
+function resolveProjectPolicyPath(root, input) {
+  if (typeof input !== "string" || /[\x00-\x1f\x7f]/.test(input) || /^~(?:[/\\]|$)/.test(input)) return "";
+  const windows = process.platform === "win32";
+  const prefix = path.parse(input).root;
+  if (prefix && !path.isAbsolute(input)) return "";
+  if ((!windows && input.includes("\\")) || (windows && /^[\\/]{2}[?.][\\/]/.test(input))) return "";
+  const separator = windows ? /[\\/]/ : "/";
+  const segments = input.slice(prefix.length).split(separator);
+  if (!segments.at(-1) || segments.at(-1) === ".") return "";
+  for (const segment of segments) {
+    if (segment === ".." || segment !== segment.trim()) return "";
+    if (windows && segment !== "." && (segment.endsWith(".") || /[:*?<>"|]/.test(segment)
+      || /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i.test(segment))) return "";
+  }
+  const resolved = path.resolve(root, input);
+  return isPathInside(root, resolved) ? resolved : "";
+}
+
 async function loadProjectAgentPolicy(
   cwd = "",
   policyPath = ".mcp/agent-policy.json",
@@ -2596,22 +2614,40 @@ async function loadProjectAgentPolicy(
     operatorExecutableHashes = CONFIG.validationExecutableSha256Allowlist,
   } = {}
 ) {
-  const targetCwd = cwd || process.cwd();
-  const resolved = path.resolve(targetCwd, policyPath || ".mcp/agent-policy.json");
-  const boundaryError = unsafePathReason([policyPath || ".mcp/agent-policy.json"], targetCwd);
-  if (!isPathInside(targetCwd, resolved) || boundaryError) {
-    return {
-      ok: false,
-      errorType: "policy_path_unsafe",
-      error: boundaryError || "Policy path must stay inside the target repository.",
-    };
+  const targetCwd = path.resolve(cwd || process.cwd());
+  const resolved = resolveProjectPolicyPath(targetCwd, policyPath || ".mcp/agent-policy.json");
+  const unsafePolicyPath = {
+    ok: false,
+    errorType: "policy_path_unsafe",
+    error: "Policy path must name an exact, ordinary file inside the target repository without aliases or links.",
+  };
+  if (!resolved) return unsafePolicyPath;
+
+  const verifyPolicyPath = async (file) => {
+    await assertNoLinkedPath(file, "Policy path");
+    if (await realpath(file) !== file || (resolved !== file && await realpath(resolved) !== file)) {
+      throw Object.assign(new Error("Policy path resolves through an alias."), { code: "LINKED_PATH" });
+    }
+  };
+  let canonicalTargetRoot;
+  let file;
+  let before;
+  try {
+    canonicalTargetRoot = await realpath(targetCwd);
+    file = path.join(canonicalTargetRoot, path.relative(targetCwd, resolved));
+    await verifyPolicyPath(file);
+    before = await lstat(file, { bigint: true });
+  } catch (error) {
+    if (error?.code === "ENOENT" && file) return { ok: true, path: resolved, policy: null };
+    return unsafePolicyPath;
   }
 
   try {
-    const contentBuffer = await readFile(resolved);
-    if (contentBuffer.length > CONFIG.policyMaxBytes) {
-      throw new Error(`Policy exceeds CODEX_OPENCODE_POLICY_MAX_BYTES=${CONFIG.policyMaxBytes}.`);
-    }
+    const contentBuffer = await readVerifiedRegularFile(file, {
+      before,
+      maxBytes: CONFIG.policyMaxBytes,
+      verifyPath: verifyPolicyPath,
+    });
     const content = contentBuffer.toString("utf8");
     const sha256 = createHash("sha256").update(contentBuffer).digest("hex");
     let trustedForAuthority = false;
@@ -2622,16 +2658,11 @@ async function loadProjectAgentPolicy(
       && trustedRootInput
       && trustedPathInput
       && !path.isAbsolute(trustedPathInput)
-      && !unsafePathReason([trustedPathInput], trustedRootInput)
     ) {
       try {
-        const canonicalTargetRoot = await realpath(path.resolve(targetCwd));
         const canonicalTrustedRoot = await realpath(path.resolve(trustedRootInput));
-        const canonicalPolicyPath = await realpath(resolved);
-        const trustedPolicyAbsolute = path.resolve(canonicalTrustedRoot, trustedPathInput);
-        trustedForAuthority = normalizePathForCompare(canonicalTargetRoot) === normalizePathForCompare(canonicalTrustedRoot)
-          && isPathInside(canonicalTrustedRoot, trustedPolicyAbsolute)
-          && normalizePathForCompare(canonicalPolicyPath) === normalizePathForCompare(trustedPolicyAbsolute);
+        const trustedPolicyAbsolute = resolveProjectPolicyPath(canonicalTrustedRoot, trustedPathInput);
+        trustedForAuthority = canonicalTargetRoot === canonicalTrustedRoot && file === trustedPolicyAbsolute;
       } catch {
         trustedForAuthority = false;
       }
@@ -2665,7 +2696,7 @@ async function loadProjectAgentPolicy(
         return {
           ok: false,
           errorType: "policy_validation_command_untrusted",
-          error: validationSpec.error,
+          error: "Project policy validation command failed operator executable checks. Verify the executable allowlist and SHA-256 pin.",
           path: resolved,
           sha256,
         };
@@ -2680,13 +2711,15 @@ async function loadProjectAgentPolicy(
       policy,
     };
   } catch (error) {
-    if (error?.code === "ENOENT") {
-      return { ok: true, path: resolved, policy: null };
-    }
+    if (error?.code === "LINKED_PATH" || error?.code === "UNSAFE_FILE") return unsafePolicyPath;
+    const schemaInvalid = error instanceof z.ZodError;
     return {
       ok: false,
-      errorType: error instanceof z.ZodError ? "policy_schema_invalid" : "policy_load_failed",
-      error: error.message || String(error),
+      errorType: schemaInvalid ? "policy_schema_invalid" : "policy_load_failed",
+      error: schemaInvalid ? "Project policy does not match the supported schema."
+        : error instanceof SyntaxError ? "Project policy is not valid JSON."
+        : error?.code === "FILE_TOO_LARGE" ? `Policy exceeds CODEX_OPENCODE_POLICY_MAX_BYTES=${CONFIG.policyMaxBytes}.`
+        : "Project policy could not be read safely.",
       path: resolved,
     };
   }

@@ -6,7 +6,7 @@
 // self-test agentRuntimeTestHook, everything else (Git, locks, SQLite state) is real.
 //   node tests/review-tools-pipelines.js
 import "./test-env.js"; // B-179: scratch XDG_CONFIG_HOME before the bridge reads it
-import { readFile } from "node:fs/promises";
+import { link, readFile, symlink } from "node:fs/promises";
 import { createPipelineFinalizeRuntime } from "../lib/pipelines/finalize.js";
 import { createPipelineStoreRuntime } from "../lib/pipelines/store.js";
 if (!process.argv.includes("--self-test")) process.argv.push("--self-test");
@@ -45,6 +45,7 @@ const {
   finalizePipelineSourceCleanup,
   hasAmbiguousPathPattern,
   heartbeatKnownQueueState,
+  loadProjectAgentPolicy,
   makeInternalQueueContractorProof,
   mergePipelineIntegrationQueue,
   mkdir,
@@ -58,6 +59,7 @@ const {
   pipelineIntegrationItemMatches,
   readOnlyEditsDeniedByAttestation,
   readPersistedPipelineRecord,
+  resolveValidationExecutable,
   resumeAuthorizedPipelineCleanup,
   rm,
   runCommand,
@@ -305,6 +307,81 @@ const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
 
 // ---------------------------------------------------------------------------------------------
+test("project policy accepts an exact file and treats a missing policy as optional", async () => {
+  const root = await mkdtemp(path.join(scratch, "policy-file-"));
+  const file = path.join(root, "policy.json");
+  assert.equal((await loadProjectAgentPolicy(root)).policy, null);
+  const json = '\uFEFF{"version":1}';
+  const source = json + " ".repeat(CONFIG.policyMaxBytes - Buffer.byteLength(json));
+  await writeFile(file, source);
+  for (const input of ["policy.json", file]) {
+    const result = await loadProjectAgentPolicy(root, input);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.path, file);
+    assert.equal(result.sha256, sha(source));
+    assert.ok(result.policy.sharedFiles.includes("package.json"));
+  }
+});
+
+test("project policy refuses ambiguous, linked, nonregular and oversized files", async () => {
+  const root = await mkdtemp(path.join(scratch, "policy-limits-"));
+  const file = path.join(root, "policy.json");
+  const linkedSource = path.join(root, "linked-source.json");
+  await writeFile(file, '{"version":1}');
+  await writeFile(linkedSource, '{"version":1}');
+  await link(linkedSource, path.join(root, "hardlink.json"));
+  await mkdir(path.join(root, "directory"));
+  await symlink(path.join(root, "directory"), path.join(root, "alias"), process.platform === "win32" ? "junction" : "dir");
+  for (const input of ["policy.json ", "policy.json/", "hardlink.json", "directory", "alias/missing.json"]) {
+    const result = await loadProjectAgentPolicy(root, input);
+    assert.equal(result.errorType, "policy_path_unsafe", input);
+  }
+  await writeFile(path.join(root, "large.json"), Buffer.alloc(CONFIG.policyMaxBytes + 1, 0x20));
+  const oversized = await loadProjectAgentPolicy(root, "large.json");
+  assert.equal(oversized.errorType, "policy_load_failed");
+  assert.match(oversized.error, /CODEX_OPENCODE_POLICY_MAX_BYTES/);
+});
+
+test("project policy grants validation authority only with the matching operator pins", async () => {
+  const root = await mkdtemp(path.join(scratch, "policy-trust-"));
+  const source = JSON.stringify({ version: 1, finalValidationCommand: "git status --short" });
+  await writeFile(path.join(root, "policy.json"), source);
+  await writeFile(path.join(root, "copy.json"), source);
+  const gitExecutable = await resolveValidationExecutable("git");
+  const options = {
+    operatorTrustedPolicySha256: sha(source),
+    operatorTrustedPolicyRoot: root,
+    operatorTrustedPolicyPath: "policy.json",
+    operatorExecutableHashes: [gitExecutable.sha256],
+  };
+  const trusted = await loadProjectAgentPolicy(root, "policy.json", options);
+  assert.equal(trusted.ok, true, JSON.stringify(trusted));
+  assert.equal(trusted.trustedForAuthority, true);
+  assert.ok(trusted.policy.finalValidationSpec.ok);
+  for (const [file, pins] of [["copy.json", options], ["policy.json", { ...options, operatorTrustedPolicyRoot: scratch }]]) {
+    const result = await loadProjectAgentPolicy(root, file, pins);
+    assert.equal(result.errorType, "policy_validation_command_untrusted");
+  }
+  const marker = "fixtureOnlyExecutable";
+  const refusedSource = JSON.stringify({ version: 1, finalValidationCommand: marker });
+  await writeFile(path.join(root, "policy.json"), refusedSource);
+  const refused = await loadProjectAgentPolicy(root, "policy.json", { ...options, operatorTrustedPolicySha256: sha(refusedSource) });
+  assert.equal(refused.errorType, "policy_validation_command_untrusted");
+  assert.equal(refused.error.includes(marker), false);
+});
+
+test("project policy parse and schema errors omit the source", async () => {
+  const root = await mkdtemp(path.join(scratch, "policy-errors-"));
+  const file = path.join(root, "policy.json");
+  const marker = "fixtureOnlyMarker";
+  for (const [source, errorType] of [[marker, "policy_load_failed"], [JSON.stringify({ version: 1, [marker]: 1 }), "policy_schema_invalid"]]) {
+    await writeFile(file, source);
+    const result = await loadProjectAgentPolicy(root, "policy.json");
+    assert.equal(result.errorType, errorType);
+    assert.equal(result.error.includes(marker), false);
+  }
+});
+
 test("F6-01: owning-tool observations persist changes, then keep the revision, ciphertext and queue event stable", async () => {
   const { record, child } = await observationPipeline("review-observation-tools");
   const previousHook = selfTestHooks.pipelinePersistenceTestHook;
