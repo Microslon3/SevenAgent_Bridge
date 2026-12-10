@@ -10,6 +10,7 @@
 // tests/review-l025.js; Git, locks, the worktree registry, the queue and SQLite state are real.
 //   node tests/review-g05-secrets.js
 import "./test-env.js"; // B-179: scratch XDG_CONFIG_HOME before the bridge reads it
+import { redactIntegrationPatchPreview } from "../lib/redaction.js";
 if (!process.argv.includes("--self-test")) process.argv.push("--self-test");
 process.env.CODEX_OPENCODE_WORKTREE_MODE = "write";
 process.env.CODEX_OPENCODE_VALIDATION_EXECUTABLE_ALLOWLIST = "git,node";
@@ -248,6 +249,81 @@ test("G-05: the stored patch preview and the accepted (override) dry-run preview
     assertNoSecrets(stat, "accepted stat dry run");
   } finally {
     await cleanupWorktree(worktree, "always", true);
+  }
+});
+
+test("integration preview preserves diff structure while masking both versions of a hunk", () => {
+  const patch = [
+    "diff --git a/src/a.txt b/src/a.txt",
+    "--- a/src/a.txt",
+    "+++ b/src/a.txt",
+    "@@ -1,7 +1,3 @@",
+    " ordinary context",
+    "-DB_PASSWORD=G05envPasswordValue7",
+    ...SAMPLES[0].line.split("\n").map(line => "-" + line),
+    "+ordinary replacement",
+    " ordinary tail",
+    "",
+  ].join("\n");
+
+  const { text, maskedLines } = redactIntegrationPatchPreview(patch);
+  assertNoSecrets(text, "redacted diff");
+  assert.deepEqual(maskedLines, [6, 7, 8, 9, 10]);
+  assert.equal(text.split("\n").length, patch.split("\n").length);
+  assert.match(text, /^ ordinary context$/m);
+  assert.match(text, /^\+ordinary replacement$/m);
+  assert.match(text, /^ ordinary tail$/m);
+  assert.equal(redactIntegrationPatchPreview(text).text, text);
+});
+
+test("single and batch integration return masked previews with the same patch digest as stat", async () => {
+  const file = "src/preview.txt";
+  await writeFile(path.join(repo, file), [
+    "ordinary context",
+    SAMPLES.at(-1).line,
+    SAMPLES.find(sample => sample.name === "quoted credential key").line,
+    "ordinary tail",
+    "",
+  ].join("\n"));
+  await git(["add", "--", file]);
+  await git([...gitIdentity, "commit", "-q", "-m", "Add integration preview fixture"]);
+
+  const worktrees = [];
+  try {
+    for (const [index, editPath] of [file, "src/preview-extra.txt"].entries()) {
+      const worktree = await createWorktreeForJob({
+        cwd: repo, agent: "builder", jobId: `g05-preview-${index}`, lockedPaths: [editPath], allowedEdits: [editPath],
+      });
+      assert.equal(worktree.ok, true, worktree.error || worktree.errorType);
+      worktrees.push({ worktree, editPath });
+    }
+    await writeFile(path.join(worktrees[0].worktree.path, file), [
+      "ordinary context",
+      "ordinary replacement",
+      SAMPLES.find(sample => sample.name === "quoted credential key").line,
+      "ordinary tail",
+      "",
+    ].join("\n"));
+    await writeFile(path.join(worktrees[1].worktree.path, worktrees[1].editPath), "ordinary batch addition\n");
+
+    const items = worktrees.map(({ worktree, editPath }) => ({ worktreePath: worktree.path, allowedEdits: [editPath] }));
+    for (const [name, params] of [
+      ["integrate_opencode_worktree", items[0]],
+      ["integrate_opencode_worktrees", { items }],
+    ]) {
+      const full = textOf(await callTool(name, { cwd: repo, ...params, dryRun: true }));
+      const stat = textOf(await callTool(name, { cwd: repo, ...params, dryRun: true, previewMode: "stat" }));
+      assert.match(full, /Status: dry_run_passed/);
+      assert.match(full, /\+ordinary replacement/);
+      assert.match(full, /Patch preview masks/);
+      assertNoSecrets(full, name);
+      assertNoSecrets(stat, `${name} stat`);
+      const receipt = response => JSON.parse(/Preview receipt: (\{.*\})/.exec(response)[1]);
+      assert.match(receipt(full).patchSha256, /^[a-f0-9]{64}$/);
+      assert.equal(receipt(full).patchSha256, receipt(stat).patchSha256);
+    }
+  } finally {
+    for (const { worktree } of worktrees) await cleanupWorktree(worktree, "always", true);
   }
 });
 
