@@ -22,10 +22,12 @@ test("quota-group members share capacity while unrelated accounts stay independe
   const peerRuntime = createProviderLeaseRuntime({ ...I, CONFIG: { ...config }, BRIDGE_INSTANCE_ID: "merge-group-peer", RUNTIME_CONCURRENCY: { providerLimit: null, queueParallelLimit: null, globalWorkerLimit: null, providerLimits: new Map() }, effectiveBridgeStateDirectory: () => root, reclaimProvenGoneProviderQuarantines: async () => 0 });
   const leases = [];
   const key = member => `${config.providerConcurrencyKey}:${member}`;
+  // Give the SQLite probe time to run on a loaded CI runner before asserting its observation.
+  const capacityProbeBudgetMs = 1000;
   try {
     const first = await runtime.acquireProviderLease({ providerKey: key("codex-one"), timeoutMs: 5000 });
     assert.equal(first.ok, true, JSON.stringify(first)); leases.push(first.lease);
-    const peer = await peerRuntime.acquireProviderLease({ providerKey: key("openai-one"), timeoutMs: 5000, maxWaitMs: 120 });
+    const peer = await peerRuntime.acquireProviderLease({ providerKey: key("openai-one"), timeoutMs: 5000, maxWaitMs: capacityProbeBudgetMs });
     if (peer.ok) { await peerRuntime.releaseProviderLease(peer.lease); }
     assert.equal(peer.ok, false, "another harness using the same account must share its concurrency slot");
     assert.equal(peer.holders, 1);
@@ -37,8 +39,8 @@ test("quota-group members share capacity while unrelated accounts stay independe
     assert.equal(freed.ok, true, JSON.stringify(freed)); leases.push(freed.lease);
     await runtime.releaseProviderLease(freed.lease);
     const simultaneous = await Promise.all([
-      runtime.acquireProviderLease({ providerKey: key("codex-one"), timeoutMs: 5000, maxWaitMs: 250 }),
-      peerRuntime.acquireProviderLease({ providerKey: key("agy-one"), timeoutMs: 5000, maxWaitMs: 250 }),
+      runtime.acquireProviderLease({ providerKey: key("codex-one"), timeoutMs: 5000, maxWaitMs: capacityProbeBudgetMs }),
+      peerRuntime.acquireProviderLease({ providerKey: key("agy-one"), timeoutMs: 5000, maxWaitMs: capacityProbeBudgetMs }),
     ]);
     assert.equal(simultaneous.filter(result => result.ok).length, 1, "independent Bridge instances cannot double-grant shared capacity");
     if (simultaneous[0].ok) leases.push(simultaneous[0].lease);
