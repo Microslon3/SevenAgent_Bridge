@@ -358,6 +358,40 @@ test("an aborted queued POST is dropped and released capacity serves a waiting P
   assert.equal(gateway.evidence().sent, 9);
 });
 
+test("the gateway rechecks the budget of a queued POST before forwarding", deadline, async t => {
+  const capacityReached = Promise.withResolvers();
+  const replies = [];
+  const fixture = await tlsFixture(t, (request, reply) => {
+    request.resume();
+    reply.writeHead(200, { "content-type": "text/event-stream" });
+    replies.push(reply);
+    if (replies.length === 8) capacityReached.resolve();
+    if (replies.length > 8) reply.end(eventStream);
+  });
+  const gateway = await fixtureGateway(t, fixture);
+  const active = Promise.allSettled(Array.from({ length: 8 }, () => completeStream(gateway)));
+  await capacityReached.promise;
+
+  const queued = Promise.withResolvers();
+  let budgetAvailable = true;
+  gateway.setUsageLimit(() => {
+    queued.resolve();
+    return { ok: budgetAvailable };
+  });
+  const pending = post(gateway);
+  pending.catch(() => {});
+  await queued.promise;
+  budgetAvailable = false;
+  for (const reply of replies) reply.end(eventStream);
+
+  const response = await pending;
+  assert.equal(response.status, 403);
+  await response.text();
+  assert.ok((await active).every(result => result.status === "fulfilled"));
+  assert.equal(gateway.evidence().sent, 8);
+  assert.deepEqual(fixture.stats(), { handshakes: 8, requests: 8 });
+});
+
 test("a slow downstream receives the complete SSE body", deadline, async t => {
   const chunk = "data: " + "x".repeat(8_192) + "\n\n";
   const chunkCount = 64;
