@@ -9,8 +9,10 @@ if (!process.argv.includes("--self-test")) process.argv.push("--self-test");
 
 import "./test-env.js"; // B-179: scratch XDG_CONFIG_HOME before the bridge reads it
 import { execFile as execFileCallback } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readBridgeSource } from "./bridge-source.js";
 import { MAX_PAYLOAD_STDIN_BYTES } from "../lib/process-input.js";
+import { createCommandRuntime } from "../lib/run-command.js";
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, rm, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -376,6 +378,58 @@ await test("#7 multi-byte characters split across stdout chunks are decoded inta
   assert.ok(!result.stdout.includes(String.fromCharCode(0xfffd)), "no replacement characters");
   assert.equal(result.stdout, unit.repeat(40000));
 });
+await test("#24 fragmented stdout keeps complete lines, CRLF boundaries and raw-byte evidence", async () => {
+  const unicode = Buffer.from("مرحبًا😀");
+  const chunks = [
+    Buffer.from("first\r"), Buffer.from("\n\r\nsecond\r"), Buffer.from("\r\n"),
+    unicode.subarray(0, unicode.length - 2), unicode.subarray(unicode.length - 2),
+    Buffer.from("\ndata: APIError: insufficient balance\nlast\r"), Buffer.from([0xf0, 0x9f]),
+  ];
+  const payload = `
+    const chunks = ${JSON.stringify(chunks.map(chunk => chunk.toString("base64")))};
+    (async () => {
+      for (const chunk of chunks) {
+        process.stdout.write(Buffer.from(chunk, "base64"));
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    })();
+  `;
+  const lines = [];
+  const result = await need("runSpawnCommand")(process.execPath, ["-e", payload], workCwd, 20_000, null, {
+    terminateOnProviderError: true,
+    stdoutLineWatch(line) { lines.push(line); },
+  });
+  const output = Buffer.concat(chunks);
+  const decoded = output.toString("utf8");
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.providerTerminated, false);
+  assert.equal(result.stdout, decoded);
+  assert.equal(result.stdoutChars, decoded.length);
+  assert.equal(result.stdoutSha256, createHash("sha256").update(output).digest("hex"));
+  assert.deepEqual(lines, ["first", "", "second\r", unicode.toString(), "data: APIError: insufficient balance"]);
+});
+await test("#24 a long JSONL event split over many writes reaches the watcher once", async () => {
+  const size = 512 * 1024;
+  const payload = `
+    (async () => {
+      const event = JSON.stringify({ type: "tool_use", part: { state: { output: "x".repeat(${size}) } } });
+      for (let offset = 0; offset < event.length; offset += 1024) {
+        process.stdout.write(event.slice(offset, offset + 1024));
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      process.stdout.write("\\n");
+    })();
+  `;
+  const lines = [];
+  const result = await need("runSpawnCommand")(process.execPath, ["-e", payload], workCwd, 20_000, null, {
+    stdoutLineWatch(line) { lines.push(line); },
+  });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.stdoutTruncated, false);
+  assert.equal(lines.length, 1);
+  assert.equal(JSON.parse(lines[0]).part.state.output.length, size);
+  assert.equal(result.stdout, `${lines[0]}\n`);
+});
 await test("#7 a provider diagnostic split across stderr chunks still fails the run fast", async () => {
   const payload = [
     "process.stderr.write('ERROR 2026 service=llm APIError: Credits');",
@@ -409,6 +463,65 @@ await test("#8 output that arrives after the supervisor's exit event is not lost
   assert.equal(result.exitCode, 0, result.stderr);
   assert.match(result.stdout, /first-part/);
   assert.match(result.stdout, /LATE-TAIL/, `stdout was: ${JSON.stringify(result.stdout)}`);
+});
+
+await test("#24 output limits keep the exact head, tail and byte hashes at the character boundary", async () => {
+  const fakeSupervisor = path.join(scratch, "capture-supervisor.cjs");
+  await writeFile(fakeSupervisor, String.raw`
+    const fs = require("node:fs");
+    const readline = require("node:readline");
+    const identity = process.argv[process.argv.indexOf("--identity") + 1];
+    const emit = (type, extra) => fs.writeSync(3, JSON.stringify({ type, supervisorIdentity: identity, ...extra }) + "\n");
+    const finish = (payloadExitCode, reason) => {
+      emit("exit", { payloadExitCode, reason, treeTerminationConfirmed: true });
+      process.exit(0);
+    };
+    async function write(stream, encoded) {
+      const bytes = Buffer.from(encoded, "base64");
+      const half = Math.floor(bytes.length / 2);
+      await new Promise(resolve => stream.write(bytes.subarray(0, half), resolve));
+      await new Promise(resolve => setTimeout(resolve, 30));
+      await new Promise(resolve => stream.write(bytes.subarray(half), resolve));
+    }
+    let writing;
+    readline.createInterface({ input: process.stdin }).on("line", line => {
+      const message = JSON.parse(line);
+      if (message.type === "launch") {
+        const [stdout, stderr, overLimit] = message.args;
+        writing = Promise.all([write(process.stdout, stdout), write(process.stderr, stderr)]);
+        if (overLimit === "false") writing.then(() => finish(0, "payload_closed"));
+      } else if (message.type === "terminate") {
+        writing.then(() => finish(message.reason === "output_limit" ? 9 : 23, message.reason));
+      }
+    });
+    emit("ready", { protocolVersion: 1, supervisorPid: process.pid });
+  `);
+  const limit = 64;
+  const runtime = createCommandRuntime({
+    CONFIG: { ...CONFIG, maxProcessOutputChars: limit },
+    BRIDGE_RUNTIME_DIR: workCwd,
+    PROCESS_SUPERVISOR_PATH: fakeSupervisor,
+  });
+  for (const size of [limit - 1, limit, limit + 1]) {
+    const sample = (head, fill, tail) => head + fill.repeat(size - head.length - tail.length) + tail;
+    const stdout = sample("out😀", "x", "stdout-tail\n");
+    const stderr = sample("errπ", "y", "stderr-tail\n");
+    const overLimit = size > limit;
+    const encoded = [stdout, stderr].map(value => Buffer.from(value).toString("base64"));
+    const result = await runtime.runSpawnCommand(process.execPath, [...encoded, String(overLimit)], workCwd, 15_000);
+    assert.equal(result.exitCode, overLimit ? 9 : 0);
+    assert.equal(result.timedOut, false);
+    for (const [stream, value] of [["stdout", stdout], ["stderr", stderr]]) {
+      const half = Math.floor(limit / 2);
+      const expected = overLimit
+        ? `${value.slice(0, half)}\n... [${stream} truncated by bridge; terminal tail preserved] ...\n${value.slice(-half)}`
+        : value;
+      assert.equal(result[stream], expected);
+      assert.equal(result[`${stream}Chars`], size);
+      assert.equal(result[`${stream}Truncated`], overLimit);
+      assert.equal(result[`${stream}Sha256`], createHash("sha256").update(value).digest("hex"));
+    }
+  }
 });
 
 // #9 binary hunks
