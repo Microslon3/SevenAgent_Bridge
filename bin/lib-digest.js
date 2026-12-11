@@ -76,11 +76,12 @@ async function digestDirectory(root, directory, { npmBinLinks = false } = {}) {
       const absolute = path.join(current, entry.name);
       const relative = path.relative(root, absolute).split(path.sep).join("/");
       if (entry.isSymbolicLink()) {
-        // npm creates relative command shims on Unix. The link text is pinned, and the
-        // target is covered independently by the same directory digest.
-        if (npmBinLinks && current === path.join(directory, ".bin")) {
+        // npm creates relative command shims on Unix at each dependency level. Pin the
+        // link text and keep its target within this .bin directory's node_modules.
+        const modules = path.dirname(current);
+        if (npmBinLinks && path.basename(current) === ".bin" && path.basename(modules) === "node_modules") {
           const target = await readlink(absolute);
-          const resolved = path.relative(directory, path.resolve(current, target));
+          const resolved = path.relative(modules, path.resolve(current, target));
           if (!path.isAbsolute(target) && resolved && !path.isAbsolute(resolved)
             && resolved.split(path.sep)[0] !== "..") {
             entries.push({ relative, link: target });

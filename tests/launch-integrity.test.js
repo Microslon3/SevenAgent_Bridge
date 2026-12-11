@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFile, cp, mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -13,6 +13,7 @@ import { buildRuntimePins, libDigest, RUNTIME_PINS_ENV } from "../bin/lib-digest
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const scratchDirectory = async (prefix) => realpath(await mkdtemp(path.join(tmpdir(), prefix)));
 const cleanEnv = (scratch) => ({
   ...Object.fromEntries(Object.entries(process.env)
     .filter(([key]) => !/^(?:CODEX_OPENCODE_|OPENCODE_|XDG_|SEVENAGENT_|NODE_OPTIONS$)/i.test(key))),
@@ -55,7 +56,7 @@ async function serves(server, env) {
 }
 
 test("startup refuses a changed module before loading Bridge dependencies", async () => {
-  const scratch = await mkdtemp(path.join(tmpdir(), "bridge-launch-"));
+  const scratch = await scratchDirectory("bridge-launch-");
   try {
     for (const relative of ["server.js", "bridge-runtime.js", "package.json", "bin", "lib"]) {
       await cp(path.join(root, relative), path.join(scratch, relative), { recursive: true });
@@ -76,14 +77,39 @@ test("startup refuses a changed module before loading Bridge dependencies", asyn
   }
 });
 
+test("npm-style nested command links bind both the link and its local target", {
+  skip: process.platform === "win32" ? "npm uses command shims on Windows" : false,
+}, async (t) => {
+  const scratch = await scratchDirectory("bridge-launch-npm-bin-");
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  await mkdir(path.join(scratch, "bin"));
+  for (const relative of ["package.json", "package-lock.json", "bin/lib-digest.js"]) {
+    await cp(path.join(root, relative), path.join(scratch, relative));
+  }
+  const nested = path.join(scratch, "node_modules", "@scope", "parent", "node_modules");
+  const executable = path.join(nested, "semver", "bin", "semver");
+  const link = path.join(nested, ".bin", "semver");
+  await mkdir(path.dirname(executable), { recursive: true });
+  await mkdir(path.dirname(link));
+  await writeFile(executable, "// fixture\n");
+  await symlink("../semver/bin/semver", link);
+
+  const original = JSON.parse(await buildRuntimePins(scratch, {})).nodeModules;
+  await appendFile(executable, "\n");
+  assert.notEqual(JSON.parse(await buildRuntimePins(scratch, {})).nodeModules, original);
+  await rm(link);
+  await symlink("../../parent.js", link);
+  await assert.rejects(buildRuntimePins(scratch, {}), /Symbolic links and junctions are not allowed in node_modules/);
+});
+
 test("development without pins still serves MCP", async (t) => {
-  const scratch = await mkdtemp(path.join(tmpdir(), "bridge-launch-dev-"));
+  const scratch = await scratchDirectory("bridge-launch-dev-");
   t.after(() => rm(scratch, { recursive: true, force: true }));
   await serves(path.join(root, "server.js"), cleanEnv(scratch));
 });
 
 test("a built release authenticates dependencies before loading them", async (t) => {
-  const scratch = await mkdtemp(path.join(tmpdir(), "bridge-launch-release-"));
+  const scratch = await scratchDirectory("bridge-launch-release-");
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const release = path.join(scratch, "release");
   const published = await buildRelease({
@@ -92,7 +118,8 @@ test("a built release authenticates dependencies before loading them", async (t)
       // Reuse the test runner's lockfile install and omit npm's platform-specific CLI shims.
       const modules = path.join(root, "node_modules");
       await cp(modules, path.join(target, "node_modules"), {
-        recursive: true, filter: (file) => file !== path.join(modules, ".bin"),
+        recursive: true,
+        filter: (file) => !(path.basename(file) === ".bin" && path.basename(path.dirname(file)) === "node_modules"),
       });
     },
   });
@@ -118,7 +145,7 @@ const wasm = process.env.BRIDGE_TEST_REDACTION_WASM;
 test("a pinned Windows profile checks all native artifacts before starting the Job Object launcher", {
   skip: process.platform !== "win32" || !guard || !core || !wasm ? "compiled Windows guard, Rust core and WASM required" : false,
 }, async (t) => {
-  const scratch = await mkdtemp(path.join(tmpdir(), "bridge-launch-windows-"));
+  const scratch = await scratchDirectory("bridge-launch-windows-");
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const env = cleanEnv(scratch);
   for (const [name, source] of Object.entries({
