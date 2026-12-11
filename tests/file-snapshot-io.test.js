@@ -318,3 +318,51 @@ test("a snapshot is refused when a known file disappears before its content is o
       syncBuiltinESMExports();
     }
   }));
+
+
+test("cancelling a queued snapshot releases the next window before unrelated reads finish", () =>
+  withSnapshotFixture(async root => {
+    const heldFiles = Array.from({ length: 12 }, (_, index) => "held-" + index);
+    const queuedFiles = Array.from({ length: 16 }, (_, index) => "queued-" + index);
+    const tailFiles = Array.from({ length: 4 }, (_, index) => "tail-" + index);
+    const originalLstat = fs.lstat;
+    const heldStarted = Promise.withResolvers();
+    const releaseHeld = Promise.withResolvers();
+    const controller = new AbortController();
+    const started = [];
+    let cancelledError;
+    let held;
+    let queued;
+    let tail;
+
+    fs.lstat = async (target, options) => {
+      const file = path.basename(target);
+      started.push(file);
+      if (heldFiles.includes(file)) {
+        heldStarted.resolve();
+        await releaseHeld.promise;
+      }
+      return originalLstat(target, options);
+    };
+    syncBuiltinESMExports();
+    try {
+      const runtime = snapshotRuntime(root, [], { concurrency: 16 });
+      held = runtime.exactIntegrationFileSnapshot(root, heldFiles);
+      await heldStarted.promise;
+      queued = runtime.exactIntegrationFileSnapshot(root, queuedFiles, { signal: controller.signal });
+      queued.catch(error => { cancelledError = error; });
+      tail = runtime.exactIntegrationFileSnapshot(root, tailFiles);
+      await setImmediate();
+      assert.deepEqual(started, heldFiles);
+
+      controller.abort();
+      await setImmediate();
+      assert.equal(cancelledError, controller.signal.reason);
+      assert.deepEqual(started, [...heldFiles, ...tailFiles]);
+    } finally {
+      releaseHeld.resolve();
+      await Promise.allSettled([held, queued, tail]);
+      fs.lstat = originalLstat;
+      syncBuiltinESMExports();
+    }
+  }));
