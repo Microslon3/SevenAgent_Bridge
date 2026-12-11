@@ -1,4 +1,4 @@
-// The bridge's own source text: server.js plus every module under lib/, in a stable order.
+// The launcher, runtime and every Bridge module under lib/, in a stable order.
 // Some regression tests assert that a guard is written into the code (a pattern in the
 // source). Since the server.js split (log.md M-001) most of that code lives in lib/, so those
 // tests read this instead of server.js alone.
@@ -20,6 +20,6 @@ function moduleFiles(directory) {
 }
 
 export function readBridgeSource(root = ROOT) {
-  const files = [path.join(root, "server.js"), ...moduleFiles(path.join(root, "lib"))];
+  const files = [path.join(root, "server.js"), path.join(root, "bridge-runtime.js"), ...moduleFiles(path.join(root, "lib"))];
   return files.map((file) => readFileSync(file, "utf8")).join("\n");
 }

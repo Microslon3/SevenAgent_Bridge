@@ -415,8 +415,9 @@ async function runSetup(options, dependencies = {}) {
     if (!(await stat(rustCore)).isFile()) throw new Error("The Rust core must be a regular file.");
   }
   const siblingWasm = rustCore ? path.join(path.dirname(rustCore), "redaction_wasm.wasm") : "";
+  const checkoutWasm = path.join(ROOT, "native", "redaction-wasm", "target", "wasm32-unknown-unknown", "release", "redaction_wasm.wasm");
   const redactionWasm = String(baseEnv.CODEX_OPENCODE_REDACTION_WASM
-    || (siblingWasm && existsSync(siblingWasm) ? siblingWasm : "")).trim();
+    || [siblingWasm, checkoutWasm].find((file) => file && existsSync(file)) || "").trim();
   if (redactionWasm) {
     if (!path.isAbsolute(redactionWasm)) throw new Error("CODEX_OPENCODE_REDACTION_WASM requires an absolute path.");
     await assertNoLinkedComponents(redactionWasm);
@@ -528,6 +529,8 @@ async function runSetup(options, dependencies = {}) {
     } : {}),
     ...(options.workers?.includes("pi") ? { CODEX_OPENCODE_PI_SAFETY: options.piSafety } : {}),
   };
+  const { buildRuntimePins, RUNTIME_PINS_ENV } = await import("./lib-digest.js");
+  bridgeEnv[RUNTIME_PINS_ENV] = await buildRuntimePins(ROOT, bridgeEnv);
   const files = [];
   const manifestPath = path.join(options.stateDir, "installation-manifest.json");
   let previousManifest = null;

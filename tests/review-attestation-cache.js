@@ -124,7 +124,7 @@ test("B-164 b: a git failure falls back to the base-tree key", async () => {
 });
 
 test("B-164: readAgentDebugMetadata keys the cached worktree read through withWorktreeConfigTreeHash", () => {
-  const source = readFileSync(path.join(bridgeRoot, "server.js"), "utf8");
+  const source = readFileSync(path.join(bridgeRoot, "bridge-runtime.js"), "utf8");
   const start = source.indexOf("async function readAgentDebugMetadata(");
   const body = source.slice(start, source.indexOf("\n}\n", start));
   assert.match(body, /await withWorktreeConfigTreeHash\(worktreeIdentity\)/);
@@ -133,7 +133,7 @@ test("B-164: readAgentDebugMetadata keys the cached worktree read through withWo
 
 test("B-163: CONFIG.attestationCommandTimeoutMs defaults to 120000 and replaces the fixed OpenCode attestation timeouts", () => {
   assert.equal(CONFIG.attestationCommandTimeoutMs, 120000);
-  const server = readFileSync(path.join(bridgeRoot, "server.js"), "utf8");
+  const server = readFileSync(path.join(bridgeRoot, "bridge-runtime.js"), "utf8");
   const pluginPolicy = readFileSync(path.join(bridgeRoot, "lib", "plugin-policy.js"), "utf8");
   const fixed = [
     /\["debug", "agent", agent\], cwd, 1000 \* /,

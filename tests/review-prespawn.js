@@ -273,7 +273,7 @@ test("L-1-F1a-5/9: contractor mode off records worktree isolation and forwards i
   assert.equal(nestedOptions.length, 1, "final nested discovery stops after final parent failure");
 
   // Test the actual server helper body with only its metadata reader replaced.
-  const source = await fs.promises.readFile(new URL("../server.js", import.meta.url), "utf8");
+  const source = await fs.promises.readFile(new URL("../bridge-runtime.js", import.meta.url), "utf8");
   const body = source.slice(source.indexOf("async function attestContractorNestedAgents("), source.indexOf("\nconst { exactPluginSpecifier"));
   const received = [];
   let coldReads = 0;

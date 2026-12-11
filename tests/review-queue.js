@@ -917,8 +917,8 @@ test("D14 tool calls wait for startup recovery, bounded, then reject clearly", a
   const done = await handler({}, {});
   assert.equal(done.content[0].text, "ran");
   assert.equal(ran, 1);
-  const source = await readFile(BRIDGE_SERVER_PATH, "utf8");
-  const mainBlock = source.slice(source.lastIndexOf("const BRIDGE_RUN_AS_MAIN"));
+  const source = await readFile(path.join(BRIDGE_RUNTIME_DIR, "bridge-runtime.js"), "utf8");
+  const mainBlock = source.slice(source.lastIndexOf("export async function runBridgeCli"));
   assert.ok(mainBlock.indexOf("await server.connect(transport)") >= 0);
   assert.ok(mainBlock.indexOf("await server.connect(transport)") < mainBlock.indexOf("await bridgeStartupRecovery"),
     "the transport connects before startup recovery is awaited");

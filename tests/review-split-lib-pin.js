@@ -15,7 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { LIB_PIN_ENV, RUNTIME_BIN_FILES, isLibDigestPath, libDigest, libDigestOf, libPinError, listLibFiles } from "../bin/lib-digest.js";
+import { LIB_PIN_ENV, RUNTIME_BIN_FILES, RUNTIME_PINS_ENV, buildRuntimePins, isLibDigestPath, libDigest, libDigestOf, libPinError, listLibFiles } from "../bin/lib-digest.js";
 import { SkipTest, finishSkips } from "./skip-gate.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -196,8 +196,8 @@ try {
     while (queue.length) {
       const relative = queue.shift();
       const source = readFileSync(path.join(ROOT, ...relative.split("/")), "utf8");
-      for (const match of source.matchAll(/(?:^|\n)\s*(?:import|export)\s[^;]*?\sfrom\s+["'](\.{1,2}\/[^"']+)["']|(?:^|\n)\s*import\s+["'](\.{1,2}\/[^"']+)["']/g)) {
-        const target = path.posix.normalize(path.posix.join(path.posix.dirname(relative), match[1] || match[2]));
+      for (const match of source.matchAll(/(?:^|\n)\s*(?:import|export)\s[^;]*?\sfrom\s+["'](\.{1,2}\/[^"']+)["']|(?:^|\n)\s*import\s+["'](\.{1,2}\/[^"']+)["']|\bimport\(["'](\.{1,2}\/[^"']+)["']\)/g)) {
+        const target = path.posix.normalize(path.posix.join(path.posix.dirname(relative), match[1] || match[2] || match[3]));
         if (!seen.has(target)) {
           seen.add(target);
           queue.push(target);
@@ -268,22 +268,29 @@ try {
   const { repinnableLibSha256, repinnableServerSha256 } = await import("../bin/release-activate.js");
   const serverPin = await repinnableServerSha256(SERVER_PATH, {});
   const libPin = await repinnableLibSha256(SERVER_PATH, {});
+  const runtimePins = await buildRuntimePins(ROOT, {});
   assert.equal(serverPin, sha256(readFileSync(SERVER_PATH)));
   assert.equal(libPin, (await libDigest(ROOT)).sha256);
 
   await check("a bridge child with a correct server pin and a wrong lib pin refuses to start", async () => {
-    const stderr = startRefused(scratchEnv("wrong-lib", { CODEX_OPENCODE_EXPECTED_SERVER_SHA256: serverPin, [LIB_PIN_ENV]: "0".repeat(64) }));
+    const stderr = startRefused(scratchEnv("wrong-lib", { CODEX_OPENCODE_EXPECTED_SERVER_SHA256: serverPin, [LIB_PIN_ENV]: "0".repeat(64), [RUNTIME_PINS_ENV]: runtimePins }));
     assert.match(stderr, /lib\/ does not match CODEX_OPENCODE_EXPECTED_LIB_SHA256\. Expected 0{64}, got [a-f0-9]{64}/);
     assert.ok(stderr.includes(libPin), "the refusal names the actual digest");
   });
 
-  await check("a bridge child with both pins correct starts and serves its tools", async () => {
-    await startServes(scratchEnv("both-pins", { CODEX_OPENCODE_EXPECTED_SERVER_SHA256: serverPin, [LIB_PIN_ENV]: libPin }));
+  await check("a bridge child with all pins correct starts and serves its tools", async () => {
+    await startServes(scratchEnv("all-pins", { CODEX_OPENCODE_EXPECTED_SERVER_SHA256: serverPin, [LIB_PIN_ENV]: libPin, [RUNTIME_PINS_ENV]: runtimePins }));
   });
 
   await check("a bridge child with the server pin and no lib pin refuses with the --sync-clients hint", async () => {
-    const stderr = startRefused(scratchEnv("server-only", { CODEX_OPENCODE_EXPECTED_SERVER_SHA256: serverPin }));
+    const stderr = startRefused(scratchEnv("server-only", { CODEX_OPENCODE_EXPECTED_SERVER_SHA256: serverPin, [RUNTIME_PINS_ENV]: runtimePins }));
     assert.match(stderr, /CODEX_OPENCODE_EXPECTED_SERVER_SHA256 pins server\.js, but CODEX_OPENCODE_EXPECTED_LIB_SHA256 is not set/);
+    assert.match(stderr, SYNC_HINT);
+  });
+
+  await check("legacy pins refuse startup until the runtime pins are refreshed", async () => {
+    const stderr = startRefused(scratchEnv("legacy-pins", { CODEX_OPENCODE_EXPECTED_SERVER_SHA256: serverPin, [LIB_PIN_ENV]: libPin }));
+    assert.match(stderr, /CODEX_OPENCODE_EXPECTED_RUNTIME_SHA256 is missing/);
     assert.match(stderr, SYNC_HINT);
   });
 

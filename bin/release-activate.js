@@ -67,7 +67,7 @@ import { isDeepStrictEqual } from "node:util";
 import { LEGACY_PUBLISH_ENTRIES, buildRelease } from "./build-release.js";
 import { parse as parseToml } from "smol-toml";
 import { loadMcpEntry, runFreshHealthcheck, validateCandidateReleaseEntry } from "./fresh-healthcheck.js";
-import { LIB_PIN_ENV, isLibDigestPath, libDigest, libDigestOf } from "./lib-digest.js";
+import { LIB_PIN_ENV, RUNTIME_PINS_ENV, buildRuntimePins, isLibDigestPath, libDigest, libDigestOf } from "./lib-digest.js";
 import { isMainModule, requireSelfTestRun, selfTestPassed } from "./main-module.js";
 import { RECEIPT_KIND, REQUIRED_STEPS, assertReleaseSourceComplete, readGateReceipt, runReleaseGate, sourceTreeDigest, validateGateReceipt } from "./release-gate.js";
 import { recordCliFailure } from "./ops-log.js";
@@ -86,7 +86,7 @@ const IMMUTABLE_RELEASE_ENV_KEYS = Object.freeze([
   "CODEX_OPENCODE_SKILL_DIR",
 ]);
 // Files a release copies from the source tree (build-release.js LEGACY_PUBLISH_ENTRIES).
-const BRIDGE_SOURCE_PATHS = ["server.js", "bin", "lib", "opencode", "tests", "package.json", "package-lock.json"];
+const BRIDGE_SOURCE_PATHS = ["server.js", "bridge-runtime.js", "bin", "lib", "opencode", "tests", "package.json", "package-lock.json"];
 const RENAME_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000];
 const SKIP_TESTS_NEEDS_RECEIPT = "--skip-tests needs --gate-receipt <file>: the receipt of a green `npm run test:release` of this source tree (written to .release-gate/receipt.json), at most 24 h old. Nothing was built or activated.";
 
@@ -289,7 +289,7 @@ function validateImmutableReleaseEnv(originalDocument, serverPath, immutableRele
 // server pin line (else right after the env header) instead of refused. removeLibPin drops
 // the line, for an entry whose tree has no lib/ (a release built before the split).
 // D4-F10-001: an already manifest-pinned entry also moves its six immutable bindings.
-function rewriteConfig(text, { serverPath = "", serverSha256 = "", pluginManifestSha256 = "", libSha256 = "", removeLibPin = false, immutableReleaseEnv, ...unknownOptions } = {}) {
+function rewriteConfig(text, { serverPath = "", serverSha256 = "", pluginManifestSha256 = "", libSha256 = "", runtimePins = "", removeLibPin = false, immutableReleaseEnv, ...unknownOptions } = {}) {
   if (Reflect.ownKeys(unknownOptions).length) throw new Error("Unknown release rewrite options.");
   if (immutableReleaseEnv !== undefined) {
     validateImmutableReleaseEnv(parseTomlDocuments([text])[0], serverPath, immutableReleaseEnv);
@@ -305,6 +305,7 @@ function rewriteConfig(text, { serverPath = "", serverSha256 = "", pluginManifes
   let hashDone = false;
   let manifestDone = false;
   let libDone = false;
+  let runtimeDone = false;
   let envHeaderAt = -1;
   let serverPinAt = -1;
   const immutableDone = new Set();
@@ -348,6 +349,11 @@ function rewriteConfig(text, { serverPath = "", serverSha256 = "", pluginManifes
         if (libSha256) out.push(libLine);
         continue;
       }
+      if (runtimePins && /^\s*CODEX_OPENCODE_EXPECTED_RUNTIME_SHA256\s*=/.test(line)) {
+        runtimeDone = true;
+        out.push(`${RUNTIME_PINS_ENV} = ${JSON.stringify(runtimePins)}`);
+        continue;
+      }
     }
     out.push(line);
   }
@@ -361,6 +367,10 @@ function rewriteConfig(text, { serverPath = "", serverSha256 = "", pluginManifes
     const insertAfter = serverPinAt >= 0 ? serverPinAt : envHeaderAt;
     if (insertAfter < 0) throw new Error(`Config has no [mcp_servers.${SERVER_NAME}.env] table to hold ${LIB_PIN_ENV}.`);
     out.splice(insertAfter + 1, 0, libLine);
+  }
+  if (runtimePins && !runtimeDone) {
+    if (envHeaderAt < 0) throw new Error(`Config has no [mcp_servers.${SERVER_NAME}.env] table to hold ${RUNTIME_PINS_ENV}.`);
+    out.splice(envHeaderAt + 1, 0, `${RUNTIME_PINS_ENV} = ${JSON.stringify(runtimePins)}`);
   }
   return { text: out.join(eol), pluginManifestPinned: manifestDone };
 }
@@ -388,6 +398,7 @@ function withoutRewrittenFields(document) {
       delete entry.env.CODEX_OPENCODE_EXPECTED_SERVER_SHA256;
       delete entry.env.CODEX_OPENCODE_EXPECTED_PLUGIN_MANIFEST_SHA256;
       delete entry.env[LIB_PIN_ENV];
+      delete entry.env[RUNTIME_PINS_ENV];
     }
   }
   return copy;
@@ -662,6 +673,13 @@ async function refreshIntegrityPins(configPath, entry, { smoke = runHealthSmoke 
       else rewrite.removeLibPin = true;
       drift.push(`lib/ ${short(pinnedLib)} -> ${libActual ? short(libActual) : "(no lib/, pin removed)"}`);
     }
+    if (existsSync(path.join(path.dirname(serverPath), "bridge-runtime.js"))) {
+      const current = await buildRuntimePins(path.dirname(serverPath), entry.env);
+      if (entry.env[RUNTIME_PINS_ENV] !== current) {
+        rewrite.runtimePins = current;
+        drift.push("runtime dependencies and native artifacts");
+      }
+    }
   }
   if (!drift.length) return "Integrity pins are current (plugin manifest, server.js, lib/).";
   const original = await readFile(configPath, "utf8");
@@ -672,6 +690,7 @@ async function refreshIntegrityPins(configPath, entry, { smoke = runHealthSmoke 
   if ((rewrite.serverSha256 && parsedEnv.CODEX_OPENCODE_EXPECTED_SERVER_SHA256 !== rewrite.serverSha256)
     || (rewrite.pluginManifestSha256 && parsedEnv.CODEX_OPENCODE_EXPECTED_PLUGIN_MANIFEST_SHA256 !== rewrite.pluginManifestSha256)
     || (rewrite.libSha256 && parsedEnv[LIB_PIN_ENV] !== rewrite.libSha256)
+    || (rewrite.runtimePins && parsedEnv[RUNTIME_PINS_ENV] !== rewrite.runtimePins)
     || (rewrite.removeLibPin && Object.hasOwn(parsedEnv, LIB_PIN_ENV))) {
     throw new Error("The rewritten config did not parse back to the new pins; nothing was written.");
   }
@@ -1637,6 +1656,7 @@ async function selfTestCheckedBuild(fixture) {
     return file;
   };
   await write("server.js", "committed\n");
+  await write("bridge-runtime.js", "committed runtime\n");
   await write("package.json", "{}\n");
   await write("package-lock.json", "{}\n");
   await write("skills/bridge-plan/SKILL.md", "fixture public skill\n");
@@ -2056,7 +2076,8 @@ async function main() {
     // entry would refuse to start without it; a manifest-pinned one carries it as a second check.
     const libSha256 = await repinnableLibSha256(serverPath, {});
     process.stdout.write(`lib/ digest: ${libSha256 || "(no lib/)"}\n`);
-    const { text: candidateText, pluginManifestPinned } = rewriteConfig(originalConfig, { serverPath, serverSha256, pluginManifestSha256, libSha256, removeLibPin: !libSha256, immutableReleaseEnv });
+    const runtimePins = await buildRuntimePins(releaseRoot, { ...originalEnv, ...immutableReleaseEnv });
+    const { text: candidateText, pluginManifestPinned } = rewriteConfig(originalConfig, { serverPath, serverSha256, pluginManifestSha256, libSha256, runtimePins, removeLibPin: !libSha256, immutableReleaseEnv });
     if (pluginManifestPinned) process.stdout.write(`plugin manifest SHA-256: ${pluginManifestSha256}\n`);
     assertRewritePreservesConfig(originalConfig, candidateText, { immutableReleaseEnv });
     await writeFile(candidateConfig, candidateText, "utf8");
@@ -2064,6 +2085,7 @@ async function main() {
     if (path.resolve(candidateEntry.args[0]) !== path.resolve(serverPath)
       || candidateEntry.env.CODEX_OPENCODE_EXPECTED_SERVER_SHA256 !== serverSha256
       || (candidateEntry.env[LIB_PIN_ENV] || "") !== libSha256
+      || candidateEntry.env[RUNTIME_PINS_ENV] !== runtimePins
       || (pluginManifestPinned && candidateEntry.env.CODEX_OPENCODE_EXPECTED_PLUGIN_MANIFEST_SHA256 !== pluginManifestSha256)
       || (immutableReleaseEnv && IMMUTABLE_RELEASE_ENV_KEYS.some((key) => candidateEntry.env[key] !== immutableReleaseEnv[key]))) {
       throw new Error("Candidate config did not parse back to the new release path and hashes.");

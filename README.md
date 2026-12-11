@@ -195,7 +195,7 @@ Run these from `<bridge-dir>`.
 | `npm run issues` | Print the issue log: one line per job failure, rebuilt from the operations log |
 | `npm run faults -- --prompt` | List the bridge's own faults (crashes, handlers that threw) as a task for your coding assistant |
 | `npm run worker -- --repo <project> --status` | Show the unattended queue worker of a repository and its queue counts |
-| `npm run release:activate -- --sync-clients` | Re-pin the `server.js` and plugin-manifest hashes and copy the Codex entry to Claude Code |
+| `npm run release:activate -- --sync-clients` | Refresh integrity pins for the reviewed installation and copy the Codex entry to Claude Code |
 | `npm run release:activate` | Run the release gate, build, activate, and verify a new release in one step |
 | `npm test` | Node self-test suite |
 | `npm run test:packaging` | Skill integrity, installer selections, diagnostics and marketplace ZIP regression checks |
@@ -276,7 +276,8 @@ A bridge lives only as long as its MCP client, so a batch of hundreds of queued 
 
 | Path | Contents |
 | --- | --- |
-| `server.js` | The MCP bridge |
+| `server.js` | MCP entry point and integrity check before loading the runtime |
+| `bridge-runtime.js` | MCP tools, startup recovery and worker coordination |
 | `bin/` | Operator tools: doctor, gc, smoke, release, TUI, end-to-end tests |
 | `tests/` | Self-test suite and pipeline tests |
 | `opencode/` | Managed OpenCode agent profiles (`agents/`), skills (`skills/`), and reviewed config and plugin manifest |
