@@ -226,23 +226,13 @@ test("B-057 recordProcessFailure writes a readable, redacted crash line to the s
   assert.ok(!readFileSync(logFileOf(stateDir), "utf8").includes("ghp_FAKE"));
 });
 
-test("B-057 a bridge that dies at startup leaves process.uncaught_exception and process.exited", async () => {
-  // A wrong server pin makes verifyReleaseIntegrity reject the top-level await, which Node
-  // reports as an uncaught exception: the real start path, no test hook.
+test("a cold-start integrity refusal reaches stderr before the Bridge logger is loaded", async () => {
   const env = scratchEnv("crash", { CODEX_OPENCODE_EXPECTED_SERVER_SHA256: "0".repeat(64) });
   const result = spawnSync(process.execPath, [path.join(ROOT, "server.js")], { cwd: ROOT, env, input: "", encoding: "utf8", windowsHide: true, timeout: 120_000 });
   assert.equal(result.status, 1, `exit ${result.status}\n${result.stderr}`);
-  assert.match(result.stderr, /Bridge release integrity check failed/, "the error is still printed");
-  const lines = linesOf(env.CODEX_OPENCODE_STATE_DIR);
-  const crash = lines.find((line) => line.event === "process.uncaught_exception");
-  assert.ok(crash, JSON.stringify(lines));
-  assert.equal(crash.origin, "unhandledRejection");
-  assert.equal(crash.errorType, "Error");
-  // B-104: the summary goes on to name server.js and the --sync-clients remedy.
-  assert.match(crash.summary, /^Bridge release integrity check failed\. Expected 0{64}, got [a-f0-9]{64}\. server\.js \(.*\) does not match CODEX_OPENCODE_EXPECTED_SERVER_SHA256/);
-  assert.match(crash.stack, /verifyReleaseIntegrity/);
-  const exited = lines.find((line) => line.event === "process.exited");
-  assert.ok(exited && exited.code === 1, JSON.stringify(lines));
+  assert.match(result.stderr, /^Bridge release integrity check failed\. Expected 0{64}, got [a-f0-9]{64}\. server\.js \(.*\) does not match CODEX_OPENCODE_EXPECTED_SERVER_SHA256/);
+  assert.equal(result.stdout, "");
+  assert.equal(existsSync(logFileOf(env.CODEX_OPENCODE_STATE_DIR)), false);
 });
 
 test("B-058 a failing bin/ command records cli.<script>.failed with its exit code", async () => {

@@ -806,7 +806,7 @@ try {
   await check("fresh disposable package bootstraps its actual lockfile dependencies then installs without provider inference", async () => {
     const source = path.join(scratch, "fresh package with spaces");
     await mkdir(source);
-    for (const entry of ["bin", "lib", "tests", "server.js", "package.json", "package-lock.json", "opencode", "skills", "vendor", "skill-package-manifest.json"]) {
+    for (const entry of ["bin", "lib", "tests", "server.js", "bridge-runtime.js", "package.json", "package-lock.json", "opencode", "skills", "vendor", "skill-package-manifest.json"]) {
       await cp(path.join(ROOT, entry), path.join(source, entry), { recursive: true, filter: file => !file.split(path.sep).includes("node_modules") });
     }
     assert.equal(existsSync(path.join(source, "node_modules")), false);
@@ -820,6 +820,17 @@ try {
     assert.match(result.stdout, /Setup verified\. Status: needs-auth; needs-restart/);
     assert.ok(existsSync(path.join(source, "node_modules", "smol-toml", "package.json")));
     assert.equal(existsSync(path.join(source, ".git")), false, "installation must not initialize or modify the package repository");
+
+    const installed = await loadMcpEntry(options.configPath);
+    const pin = installed.env.CODEX_OPENCODE_EXPECTED_RUNTIME_SHA256;
+    assert.match(JSON.parse(pin).nodeModules, /^[a-f0-9]{64}$/);
+    const config = await readFile(options.configPath, "utf8");
+    await writeFile(options.configPath, config.replace(/^CODEX_OPENCODE_EXPECTED_RUNTIME_SHA256 = .+\r?\n/m, ""));
+    const updated = spawnSync(process.execPath, [path.join(source, "bin", "release-activate.js"),
+      "--sync-clients", "--skip-claude-code", "--config", options.configPath],
+    { cwd: source, env: process.env, encoding: "utf8", windowsHide: true, timeout: 180_000 });
+    assert.equal(updated.status, 0, `${updated.stdout}\n${updated.stderr}`);
+    assert.equal((await loadMcpEntry(options.configPath)).env.CODEX_OPENCODE_EXPECTED_RUNTIME_SHA256, pin);
   });
   process.stdout.write(`Setup CLI review: ${checks} checks passed; skipped: 0.\n`);
 } finally {

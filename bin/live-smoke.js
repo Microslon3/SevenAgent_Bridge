@@ -21,6 +21,7 @@ import { readdir } from "node:fs/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { loadMcpEntry, validateCandidateReleaseEntry } from "./fresh-healthcheck.js";
+import { RUNTIME_PINS_ENV } from "./lib-digest.js";
 import { recordCliFailure } from "./ops-log.js";
 
 const execFileAsync = promisify(execFile);
@@ -176,11 +177,12 @@ async function main() {
   // B-092: the lib/ pin belongs to the same active tree as the server pin, so it goes with it
   // (left behind, it would make the candidate refuse to start over the active tree's lib/).
   const candidateUnpinned = Boolean(options.serverPath)
-    && (Boolean(env.CODEX_OPENCODE_EXPECTED_SERVER_SHA256) || Boolean(env.CODEX_OPENCODE_EXPECTED_RELEASE_MANIFEST_SHA256) || Boolean(env.CODEX_OPENCODE_EXPECTED_LIB_SHA256));
+    && (Boolean(env.CODEX_OPENCODE_EXPECTED_SERVER_SHA256) || Boolean(env.CODEX_OPENCODE_EXPECTED_RELEASE_MANIFEST_SHA256) || Boolean(env.CODEX_OPENCODE_EXPECTED_LIB_SHA256) || Boolean(env[RUNTIME_PINS_ENV]));
   if (options.serverPath) {
     delete env.CODEX_OPENCODE_EXPECTED_SERVER_SHA256;
     delete env.CODEX_OPENCODE_EXPECTED_RELEASE_MANIFEST_SHA256;
     delete env.CODEX_OPENCODE_EXPECTED_LIB_SHA256;
+    delete env[RUNTIME_PINS_ENV];
   }
   let modelRequirement = null;
   if (options.model) {

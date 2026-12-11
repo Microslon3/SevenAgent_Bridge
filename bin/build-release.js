@@ -18,6 +18,7 @@ const SOURCE_ROOT = path.resolve(path.dirname(SCRIPT_PATH), "..");
 requireSelfTestRun(import.meta.url);
 const LEGACY_PUBLISH_ENTRIES = Object.freeze([
   "server.js",
+  "bridge-runtime.js",
   "package.json",
   "package-lock.json",
   "skills",
@@ -337,6 +338,7 @@ async function runSelfTest() {
   try {
     const files = [
       "server.js",
+      "bridge-runtime.js",
       "package.json",
       "package-lock.json",
       "skills/bridge-plan/SKILL.md",

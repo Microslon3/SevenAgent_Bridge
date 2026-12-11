@@ -13,7 +13,7 @@ export const MODELS = ["alpha/Small", "alpha/Large", "beta/Medium", "gamma/Other
 
 // This policy still lives in server.js. Evaluate only its actual function body,
 // without importing the server (which would initialize real bridge state).
-const serverSource = readFileSync(new URL("../../server.js", import.meta.url), "utf8");
+const serverSource = readFileSync(new URL("../../bridge-runtime.js", import.meta.url), "utf8");
 const delaySource = serverSource.match(/^function nextQueueScheduleDelay\([^]*?^\}/m)?.[0];
 assert.ok(delaySource, "the production wake-delay policy must be present");
 

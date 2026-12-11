@@ -383,7 +383,7 @@ test("both durable owner leases must expire before interrupted intent is admitte
 });
 
 test("matching partial index handles malformed JSON and excludes unrelated retained history", async () => {
-  const source = await readFile(new URL("../server.js", import.meta.url), "utf8");
+  const source = await readFile(new URL("../bridge-runtime.js", import.meta.url), "utf8");
   const section = source.slice(source.indexOf("function retryDeferredByOrphans("));
   const query = /const query = db.prepare\(`([\s\S]*?)`\);/.exec(section)?.[1];
   assert.ok(query); assert.match(query, /INDEXED BY opencode_jobs_retry_decision_idx/); assert.match(query, /LIMIT \?/);

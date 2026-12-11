@@ -390,6 +390,7 @@ async function writeSourceFixture(root) {
   for (const directory of ["bin", "lib", "tests", "opencode/agents", "opencode/skills", "opencode/cortexkit-server", "skills", "vendor/delegate-skills", "docs"]) await mkdir(path.join(root, directory), { recursive: true });
   for (const [file, text] of Object.entries({
     "server.js": "// server\n",
+    "bridge-runtime.js": "// runtime\n",
     "package.json": "{}\n",
     "package-lock.json": "{}\n",
     "skill-package-manifest.json": "{}\n",
