@@ -298,3 +298,23 @@ test("linked entries keep link markers in exact snapshots and metadata in change
     const { ordinary } = await runtime.gitChangedFileSnapshotParts(root);
     assert.match(ordinary.get("link.txt"), /^metadata:.*:link$/);
   }));
+
+
+test("a snapshot is refused when a known file disappears before its content is opened", () =>
+  withSnapshotFixture(async root => {
+    const file = path.join(root, "regular.txt");
+    await writeFile(file, "data");
+    const originalOpen = fs.open;
+    fs.open = async (target, ...args) => {
+      if (target === file) await rm(file);
+      return originalOpen(target, ...args);
+    };
+    syncBuiltinESMExports();
+    try {
+      const runtime = snapshotRuntime(root, ["regular.txt"]);
+      await assert.rejects(runtime.gitChangedFileSnapshotParts(root), { code: "ENOENT" });
+    } finally {
+      fs.open = originalOpen;
+      syncBuiltinESMExports();
+    }
+  }));
