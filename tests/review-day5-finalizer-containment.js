@@ -298,10 +298,13 @@ test("confirmed pass keeps normal read concurrency and releases after authorized
   assert.equal(context.locks[0].lockType, "serial_integration");
   assert.equal(context.locks[0].expiresAt, held);
 }, onAgent: async context => {
-  const reader = await context.independent.acquireHardLock({ agent: "fixture-reader", lockType: "read", repositoryScope: true, cwd: context.cwd });
+  const reader = await context.independent.acquireHardLock({
+    agent: "fixture-reader", lockType: "read", repositoryScope: true, cwd: context.cwd, ttlMs: 30_000,
+  });
   assert.equal(reader.ok, true); assert.equal(context.locks[0].lockType, "read");
   assert.ok(context.locks[0].expiresAt < held);
-  assert.equal((await context.independent.releaseHardLock(reader.lock.id, reader.lock.token, reader.lock.paths, reader.lock.cwd)).ok, true);
+  const release = await context.independent.releaseHardLock(reader.lock.id, reader.lock.token, reader.lock.paths, reader.lock.cwd);
+  assert.equal(release.ok, true, release.error);
 } }, async context => {
   const result = await context.runtime.finalizePipelineRecord(context.record);
   assert.equal(result.ok, true); assert.equal(context.record.status, "completed");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const relay = fileURLToPath(new URL("../skills/bridge-standalone-opencode/scripts/relay.mjs", import.meta.url));
 
 async function fixture(t, version = "2.2.2") {
-  const root = await mkdtemp(path.join(tmpdir(), "standalone OpenCode "));
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "standalone OpenCode ")));
   t.after(() => rm(root, { force: true, recursive: true }));
   const bin = path.join(root, "npm bin");
   const entry = path.join(bin, "node_modules", "opencode-ai", "bin", "opencode.js");
