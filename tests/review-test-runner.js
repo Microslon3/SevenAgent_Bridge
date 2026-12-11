@@ -36,7 +36,7 @@ const eventsOf = async file => (await readFile(file, "utf8")).trim().split(/\r?\
 test("canonical command inventory preserves every original argv and the grouped node --test command", async () => {
   const packageJson = JSON.parse(await readFile(path.join(ROOT, "package.json"), "utf8"));
   assert.equal(packageJson.scripts.test, "npm run test:packaging && npm run test:smoke && npm run test:command-boundary && npm run test:pi && node bin/test-runner.js");
-  assert.equal(packageJson.scripts["test:packaging"], "node bin/skill-package.js --check && node --test tests/skill-package.test.js tests/orchestration-diagnostics.test.js tests/install-choices.test.js tests/standalone-opencode.test.js tests/agensi-package.test.js tests/opencode-v2.test.js tests/v2-runtime-profile.test.js tests/v2-plugin-profile.test.js tests/setup-v2-gemini.test.js tests/fresh-healthcheck-v2-plugin.test.js tests/merge-blockers.test.js tests/project-setup.test.js tests/usage-budget.test.js");
+  assert.equal(packageJson.scripts["test:packaging"], "node bin/skill-package.js --check && node --test tests/launch-integrity.test.js tests/skill-package.test.js tests/orchestration-diagnostics.test.js tests/install-choices.test.js tests/standalone-opencode.test.js tests/agensi-package.test.js tests/opencode-v2.test.js tests/v2-runtime-profile.test.js tests/v2-plugin-profile.test.js tests/setup-v2-gemini.test.js tests/fresh-healthcheck-v2-plugin.test.js tests/merge-blockers.test.js tests/project-setup.test.js tests/usage-budget.test.js");
   assert.equal(packageJson.scripts["test:smoke"], "node --test tests/live-smoke.test.js");
   assert.equal(packageJson.scripts["test:command-boundary"], "node --test tests/command-boundary.test.js");
   assert.equal(packageJson.scripts["test:agensi"], "node --test tests/agensi-package.test.js");
@@ -726,7 +726,8 @@ async function skipReceiptFixture(spec) {
   await writeFile(path.join(root, "package.json"), JSON.stringify({ type: "module", scripts: {
     "test:commands": "node tests/skip-gate.js --self-test && node tests/skip-gate.js --reset && node tests/fixture.js && node tests/skip-gate.js --summary" } }));
   await mkdir(path.join(root, "opencode", "cortexkit-server"), { recursive: true });
-  for (const [file, bytes] of Object.entries({ "server.js": "// scratch server\n", "package-lock.json": "{}\n", "lib/fixture.js": "// scratch lib\n",
+  for (const [file, bytes] of Object.entries({ "server.js": "// scratch server\n", "bridge-runtime.js": "// scratch runtime\n",
+    "package-lock.json": "{}\n", "lib/fixture.js": "// scratch lib\n",
     "skill-package-manifest.json": "{}\n", "LICENSE": "fixture license\n", "docs/ONBOARDING.md": "fixture onboarding\n",
     "docs/CURSOR.md": "# Fixture Cursor guide\n",
     "docs/CROSS-PLATFORM.md": "# Fixture platform guide\n", "docs/PLATFORM-VERIFICATION.md": "# Fixture evidence\n",
