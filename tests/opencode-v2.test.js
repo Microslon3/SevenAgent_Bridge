@@ -188,6 +188,20 @@ test("scoped V2 routes translate the pinned adapter and retain the existing HTTP
   }))), { errorType: "provider_route_origin_rejected" });
 });
 
+test("scoped V2 registers DeepSeek Go max on its isolated Responses model", () => {
+  const route = { provider: "opencode-go", model: "deepseek-v4.1-flash", adapter: RESPONSES_ROUTE_ADAPTER };
+  const worker = (variant, selectedRoute = route) => v2ScopedWorkerConfig({
+    agent: "explore", metadata: { variant, mode: "all" }, route: selectedRoute,
+    baseURL: "http://127.0.0.1:12345/v1", files: ["README.md"],
+  });
+  const model = (config) => config.providers[ROUTE_PROVIDER_ID].models[route.model];
+  const max = worker("max");
+  assert.equal(max.model, `${ROUTE_PROVIDER_ID}/deepseek-v4.1-flash#max`);
+  assert.deepEqual(model(max).variants, [{ id: "max", body: { reasoning: { effort: "max" } } }]);
+  assert.equal(model(worker("low")).variants, undefined);
+  assert.equal(model(worker("max", { ...route, provider: "unrelated" })).variants, undefined);
+});
+
 test("scoped V2 attestation requires the isolated config and exact effective read grants", () => {
   const agent = "reviewer";
   const metadata = { provider: ROUTE_PROVIDER_ID, model: "model", variant: "low", mode: "all" };
