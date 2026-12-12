@@ -1,12 +1,62 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { confirmedQueueOwnerExit, providerDrainReceiptPath, pruneQueueDrainReceipts, reclaimDrainedProviderLeases } from "../lib/provider-lease-recovery.js";
+import { createProviderLeaseRuntime } from "../lib/provider-leases.js";
+import { createStateSchema } from "../lib/state/schema.js";
+
+const PROVIDER_DB_FILE = "provider-concurrency.sqlite";
+
+function writeLegacyProviderLeaseDb(dbPath, schemaVersion) {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE provider_leases (
+        lease_id TEXT PRIMARY KEY, provider_key TEXT NOT NULL, owner_instance_id TEXT NOT NULL,
+        owner_pid INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+      );
+    `);
+    if (schemaVersion !== undefined) db.exec(`PRAGMA schema_version = ${schemaVersion}`);
+  } finally {
+    db.close();
+  }
+}
+
+function closeTrackedHandles(handles) {
+  while (handles.length > 0) {
+    try {
+      handles.pop().close();
+    } catch {
+      // Already closed by the test.
+    }
+  }
+}
+
+async function openTracked(runtime, handles) {
+  const db = await runtime.openProviderLeaseDb({ deadlineAt: Date.now() + 5000 });
+  handles.push(db);
+  return db;
+}
+
+function createLeaseTestRuntime(root, counters) {
+  const schema = createStateSchema();
+  return createProviderLeaseRuntime({
+    assertNoLinkedPath: async () => {},
+    closeDb: db => db.close(),
+    delayWithSignal: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    effectiveBridgeStateDirectory: () => root,
+    ensureTableColumn(db, table, column, definition) {
+      counters.ensureTableColumn += 1;
+      if (counters.ensureTableColumn === counters.failAt) throw new Error("interrupted migration");
+      schema.ensureTableColumn(db, table, column, definition);
+    },
+  });
+}
 
 test("a confirmed empty job releases only its dead Bridge owner's ordinary lease", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "provider-slot-recovery-"));
@@ -98,4 +148,140 @@ test("the Windows stdio launcher records its empty session after a Bridge crash"
   assert.match(session, /^[a-f0-9]{64}$/);
   assert.ok(existsSync(path.join(receipts, session + ".empty")));
   assert.equal(confirmedQueueOwnerExit(root, `${pid}-1234-${session}`, Number(pid)), true);
+});
+
+test("provider lease schema initialization is cached for the same verified database file", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "provider-slot-init-cache-"));
+  const handles = [];
+  const counters = { ensureTableColumn: 0 };
+  const runtime = createLeaseTestRuntime(root, counters);
+  t.after(() => {
+    closeTrackedHandles(handles);
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  const first = await openTracked(runtime, handles);
+  assert.equal(counters.ensureTableColumn, 3);
+  assert.deepEqual(
+    first.prepare("SELECT name FROM pragma_table_info('provider_leases') ORDER BY name").all().map(row => row.name),
+    ["containment", "created_at", "drain_session_id", "expires_at", "heartbeat_at", "lease_id", "owner_instance_id", "owner_pid", "provider_key"]
+  );
+  const tables = first.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map(row => row.name);
+  for (const table of ["provider_capacities", "provider_cooldowns", "provider_pause_strikes", "runtime_settings"]) {
+    assert.ok(tables.includes(table), `expected ${table} to exist`);
+  }
+
+  const second = await openTracked(runtime, handles);
+  assert.notEqual(second, first);
+  assert.equal(counters.ensureTableColumn, 3, "a repeat open must not rerun DDL or column checks");
+  assert.equal(second.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
+  assert.equal(second.prepare("PRAGMA synchronous").get().synchronous, 2);
+  const busyTimeout = second.prepare("PRAGMA busy_timeout").get().timeout;
+  assert.ok(busyTimeout > 0 && busyTimeout <= 5000);
+  assert.equal(second.prepare("SELECT COUNT(*) AS count FROM provider_capacities").get().count, 0);
+
+  first.close();
+  handles.splice(handles.indexOf(first), 1);
+  assert.equal(second.prepare("SELECT COUNT(*) AS count FROM provider_cooldowns").get().count, 0);
+});
+
+test("a replaced provider database is reinitialized and external schema changes are detected", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "provider-slot-init-replace-"));
+  const dbPath = path.join(root, PROVIDER_DB_FILE);
+  const handles = [];
+  const counters = { ensureTableColumn: 0 };
+  const runtime = createLeaseTestRuntime(root, counters);
+  t.after(() => {
+    closeTrackedHandles(handles);
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  writeLegacyProviderLeaseDb(dbPath);
+  const legacy = await openTracked(runtime, handles);
+  assert.equal(counters.ensureTableColumn, 3);
+  assert.deepEqual(
+    legacy.prepare("SELECT name FROM pragma_table_info('provider_leases') WHERE name IN ('heartbeat_at', 'containment', 'drain_session_id') ORDER BY name").all().map(row => row.name),
+    ["containment", "drain_session_id", "heartbeat_at"]
+  );
+  await openTracked(runtime, handles);
+  assert.equal(counters.ensureTableColumn, 3);
+
+  const schemaVersion = legacy.prepare("PRAGMA schema_version").get().schema_version;
+  closeTrackedHandles(handles);
+  const replacementPath = path.join(root, "replacement.sqlite");
+  writeLegacyProviderLeaseDb(replacementPath, schemaVersion);
+  rmSync(dbPath, { force: true, maxRetries: 3 });
+  rmSync(`${dbPath}-wal`, { force: true, maxRetries: 3 });
+  rmSync(`${dbPath}-shm`, { force: true, maxRetries: 3 });
+  renameSync(replacementPath, dbPath);
+
+  const replaced = await openTracked(runtime, handles);
+  assert.equal(counters.ensureTableColumn, 6, "a replacement file must be initialized again");
+  assert.deepEqual(
+    replaced.prepare("SELECT name FROM pragma_table_info('provider_leases') WHERE name IN ('heartbeat_at', 'containment', 'drain_session_id') ORDER BY name").all().map(row => row.name),
+    ["containment", "drain_session_id", "heartbeat_at"]
+  );
+  await openTracked(runtime, handles);
+  assert.equal(counters.ensureTableColumn, 6);
+
+  closeTrackedHandles(handles);
+  const external = new DatabaseSync(dbPath);
+  try {
+    external.exec("DROP TABLE provider_cooldowns;");
+  } finally {
+    external.close();
+  }
+  const reopened = await openTracked(runtime, handles);
+  assert.equal(counters.ensureTableColumn, 9, "an external schema change must be detected");
+  assert.ok(
+    reopened.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'provider_cooldowns'").get(),
+    "the dropped table must be recreated"
+  );
+});
+
+test("simultaneous provider lease opens initialize a fresh database safely", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "provider-slot-init-concurrent-"));
+  const handles = [];
+  const counters = { ensureTableColumn: 0 };
+  const runtime = createLeaseTestRuntime(root, counters);
+  t.after(() => {
+    closeTrackedHandles(handles);
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  const [first, second] = await Promise.all([
+    openTracked(runtime, handles),
+    openTracked(runtime, handles),
+  ]);
+  assert.notEqual(first, second);
+  const initializedChecks = counters.ensureTableColumn;
+  assert.equal(initializedChecks, 3);
+  first.prepare("INSERT INTO provider_capacities (provider_key, capacity, updated_at) VALUES (?, ?, ?)").run("provider-a", 2, Date.now());
+  assert.equal(second.prepare("SELECT capacity FROM provider_capacities WHERE provider_key = ?").get("provider-a").capacity, 2);
+  const third = await openTracked(runtime, handles);
+  assert.equal(counters.ensureTableColumn, initializedChecks);
+  assert.equal(third.prepare("SELECT COUNT(*) AS count FROM provider_pause_strikes").get().count, 0);
+});
+
+test("a failed provider migration rolls back and the next open retries it", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "provider-slot-init-retry-"));
+  const handles = [];
+  t.after(() => {
+    closeTrackedHandles(handles);
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const dbPath = path.join(root, PROVIDER_DB_FILE);
+  writeLegacyProviderLeaseDb(dbPath);
+  const counters = { ensureTableColumn: 0, failAt: 2 };
+  const runtime = createLeaseTestRuntime(root, counters);
+  await assert.rejects(openTracked(runtime, handles), /interrupted migration/);
+  const probe = new DatabaseSync(dbPath);
+  try {
+    assert.equal(probe.prepare("SELECT name FROM pragma_table_info('provider_leases') WHERE name = 'heartbeat_at'").get(), undefined);
+  } finally {
+    probe.close();
+  }
+  const retry = await openTracked(runtime, handles);
+  assert.equal(counters.ensureTableColumn, 5);
+  assert.deepEqual(retry.prepare("SELECT heartbeat_at, containment, drain_session_id FROM provider_leases").all(), []);
 });
