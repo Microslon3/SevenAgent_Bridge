@@ -84,10 +84,13 @@ hooks.queueJobExecutorTestHook = async (request, { jobId }) => {
     worktree: { path: planned.dir, branch, baseCommit: diff.sourceBaseCommit, baseTree: "" },
   };
 };
-async function runAutoJob(file, edits, extra = {}, afterFinish = null) {
+async function prepareAutoJob(file, edits, extra = {}, afterFinish = null) {
   const dir = await builderWorktree(edits);
   const request = job(file, extra);
   worktreeOf.set(request.task, { dir, changed: Object.keys(edits), afterFinish });
+  return { dir, file, request };
+}
+async function runPreparedAutoJob({ dir, file, request }) {
   const enqueued = await enqueueQueueJob(request);
   assert.equal(enqueued.ok, true, `${enqueued.errorType}: ${enqueued.error}`);
   const jobId = enqueued.record.jobId;
@@ -97,7 +100,10 @@ async function runAutoJob(file, edits, extra = {}, afterFinish = null) {
     const record = await durable(jobId);
     assert.fail(`the auto-integration of ${file} did not finish: status=${record?.status} error=${record?.errorType} reason=${record?.errorReason} autoIntegration=${JSON.stringify(record?.autoIntegration)}`);
   }
-  return { jobId, dir, record: await durable(jobId) };
+  return { jobId, dir, file, record: await durable(jobId) };
+}
+async function runAutoJob(file, edits, extra = {}, afterFinish = null) {
+  return runPreparedAutoJob(await prepareAutoJob(file, edits, extra, afterFinish));
 }
 const head = async () => (await git(["rev-parse", "HEAD"])).trim();
 
@@ -111,6 +117,13 @@ async function settleBackgroundCleanup() {
     const outcomes = await internals.drainDeferredWorktreeCleanup(repo);
     return !AUTO_INTEGRATION_CHAINS.size && !outcomes.some(item => ["pending", "failed", "partial"].includes(item.cleanup));
   }, 120_000), "previous integration cleanup must settle before the next case");
+}
+// Starts prepared jobs together; allSettled keeps a failed waiter from hiding the others.
+async function runAutoJobsTogether(prepared) {
+  const outcomes = await Promise.allSettled(prepared.map((entry) => runPreparedAutoJob(entry)));
+  const errors = outcomes.filter((outcome) => outcome.status === "rejected").map((outcome) => outcome.reason);
+  if (errors.length) throw new AggregateError(errors, errors.map((error) => error?.stack || error).join("\n"));
+  return outcomes.map((outcome) => outcome.value);
 }
 const test = (name, fn) => tests.push({ name, fn: async () => {
   await settleBackgroundCleanup();
@@ -203,19 +216,34 @@ test("Q-010 / Q-017 (e): with CODEX_OPENCODE_AUTO_INTEGRATION_BATCH=false jobs o
   hooks.autoIntegrationTestHooks.batch = false;
   try {
     const before = await head();
-    const runs = await Promise.all([
-      runAutoJob("out/batch-004.json", { "out/batch-004.json": "[4]\n" }, { lockedPaths: ["out/batch-004.json"] }),
-      runAutoJob("out/batch-005.json", { "out/batch-005.json": "[5]\n" }, { lockedPaths: ["out/batch-005.json"] }),
-      runAutoJob("out/batch-006.json", { "out/batch-006.json": "[6]\n" }, { lockedPaths: ["out/batch-006.json"] }),
-    ]);
-    for (const { record } of runs) assert.equal(record.autoIntegration.status, "committed", JSON.stringify(record.autoIntegration));
+    // Build all three real worktrees before enqueuing any: concurrent git worktree add calls
+    // race on .git/worktrees/<name>/commondir on macOS, which this test must not exercise.
+    const prepared = [];
+    for (const number of [4, 5, 6]) {
+      const file = `out/batch-00${number}.json`;
+      prepared.push(await prepareAutoJob(file, { [file]: `[${number}]\n` }, { lockedPaths: [file] }));
+    }
+    const runs = await runAutoJobsTogether(prepared);
+    for (const { file, record } of runs) {
+      assert.equal(record.autoIntegration.status, "committed", JSON.stringify(record.autoIntegration));
+      assert.deepEqual(record.autoIntegration.files, [file]);
+      assert.equal((await git(["show", "--name-only", "--format=", record.autoIntegration.commit])).trim(), file, `its own commit has exactly ${file}`);
+    }
     for (const { record } of runs) assert.equal(record.autoIntegration.batch, undefined, "no batch record");
     const log = (await git(["log", "--format=%s", `${before}..HEAD`])).trim().split("\n");
     assert.equal(log.length, 3);
+    assert.equal(new Set(runs.map(({ record }) => record.autoIntegration.commit)).size, 3, "one commit per job");
+    assert.deepEqual((await git(["log", "--format=", "--name-only", `${before}..HEAD`])).trim().split("\n").filter(Boolean).sort(), runs.map(({ file }) => file).sort(), "exactly the intended paths landed");
     assert.equal(AUTO_INTEGRATION_CHAINS.size, 0, "the chain is released");
     assert.equal((await git(["status", "--porcelain"])).trim(), "");
   } finally {
-    hooks.autoIntegrationTestHooks.batch = null;
+    // A rejection must not restore the shared hook before every started job and its
+    // deferred worktree cleanup has settled; the next case reuses this repository.
+    try {
+      await settleBackgroundCleanup();
+    } finally {
+      hooks.autoIntegrationTestHooks.batch = null;
+    }
   }
 });
 
