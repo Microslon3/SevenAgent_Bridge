@@ -449,6 +449,83 @@ test("D3 findQueueWriteConflict reports an unresolved integration operation as i
   assert.equal(await findQueueWriteConflict(makeRecord({ mode: "read" })), null, "readers are not held by the integration journal");
 });
 
+test("D3 #33 a shared advisory pass reads active queue rows once and registers once per repo while still seeing the real lock", async () => {
+  const lock = await acquireHardLock({ owner: "codex", agent: "builder", origin: "manual", cwd: repo, lockType: "write", paths: ["src/a.txt"] });
+  assert.equal(lock.ok, true, lock.error);
+  const { DatabaseSync } = await import("node:sqlite");
+  const originalPrepare = DatabaseSync.prototype.prepare;
+  const statements = [];
+  DatabaseSync.prototype.prepare = function patchedPrepare(sql, ...args) {
+    statements.push(String(sql));
+    return originalPrepare.call(this, sql, ...args);
+  };
+  try {
+    const pass = new Map();
+    const first = await findQueueWriteConflict(makeRecord({ mode: "write" }), pass);
+    assert.ok(first, "the first probe in a shared pass sees the manual write lock");
+    assert.equal(first.errorType, "write_lock_conflict");
+    assert.match(first.reason, new RegExp(lock.lock.id));
+    const second = await findQueueWriteConflict(makeRecord({ mode: "write" }), pass);
+    assert.ok(second, "the second probe sharing the pass still sees the manual write lock");
+    assert.equal(second.errorType, "write_lock_conflict");
+    assert.match(second.reason, new RegExp(lock.lock.id));
+    const activeRowReads = statements.filter((sql) => /SELECT\s+record_json\s+FROM\s+opencode_jobs\s+WHERE\s+status\s+IN/i.test(sql)).length;
+    const bridgeRegistrations = statements.filter((sql) => /\bINSERT\s+(?:OR\s+\w+\s+)?INTO\s+bridge_instances\b/i.test(sql)).length;
+    assert.equal(activeRowReads, 1, "the shared pass reads the DB-backed active queue rows only once");
+    assert.ok(bridgeRegistrations <= 1, "the shared pass registers the bridge at most once");
+  } finally {
+    DatabaseSync.prototype.prepare = originalPrepare;
+    await releaseHardLock(lock.lock.id, lock.lock.token, lock.lock.paths, repo);
+  }
+  const afterRelease = await findQueueWriteConflict(makeRecord({ mode: "write" }), new Map());
+  assert.equal(afterRelease, null, "a new advisory pass after the lock release sees no conflict");
+});
+
+test("D3 #33 a reused advisory pass still honors new in-memory active queue jobs", async () => {
+  const pass = new Map();
+  assert.equal(await findQueueWriteConflict(makeRecord({ mode: "write" }), pass), null, "a clean repo warms the pass without a conflict");
+  const active = makeRecord({ mode: "write", status: "running", startedAt: new Date().toISOString() });
+  QUEUE_JOBS.set(active.jobId, active);
+  try {
+    const conflict = await findQueueWriteConflict(makeRecord({ mode: "write" }), pass);
+    assert.ok(conflict, "an in-memory job that appears after the pass was warmed is still a conflict");
+    assert.equal(conflict.jobId, active.jobId);
+  } finally {
+    QUEUE_JOBS.delete(active.jobId);
+  }
+});
+
+test("D3 #33 a persisted writer taking its lock after the pass started is visible", async () => {
+  const active = await persistedRecord({ mode: "write", status: "running" });
+  assert.equal(QUEUE_JOBS.has(active.jobId), false);
+  const pass = new Map();
+  const candidate = makeRecord({ mode: "write" });
+  assert.equal(await findQueueWriteConflict(candidate, pass), null);
+  const lock = await acquireHardLock({ owner: "codex", agent: "builder", origin: "manual", cwd: repo, lockType: "write", paths: ["src/a.txt"] });
+  assert.equal(lock.ok, true, lock.error);
+  try {
+    const conflict = await findQueueWriteConflict(candidate, pass);
+    assert.equal(conflict?.jobId, active.jobId);
+  } finally {
+    await releaseHardLock(lock.lock.id, lock.lock.token, lock.lock.paths, repo);
+  }
+});
+
+test("D3 #33 candidate reads expire and separate repositories and lock modes", async () => {
+  const pass = new Map();
+  const other = path.join(fixtureRoot, "another-repository");
+  await mkdir(other);
+  assert.equal((await runCommand("git", ["init", "-q"], other)).exitCode, 0);
+  const writer = makeRecord({ mode: "write" });
+  assert.equal(await findQueueWriteConflict(writer, pass), null);
+  const operationId = await insertIntegrationOperation({ status: "applying" });
+  // Expire the copy without sleeping or changing the wall clock for other tests.
+  pass.get(path.resolve(repo)).expiresAt = 0;
+  assert.equal((await findQueueWriteConflict(writer, pass)).operationId, operationId);
+  assert.equal(await findQueueWriteConflict(makeRecord({ mode: "read" }), pass), null);
+  assert.equal(await findQueueWriteConflict({ ...writer, cwd: other }, pass), null);
+});
+
 test("D3 a lock refusal after the claim names the real lock, keeps its errorType and backs off", async () => {
   const record = await persistedRecord({ mode: "write", status: "planned" });
   let lock = null;
