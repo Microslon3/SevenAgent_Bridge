@@ -6,6 +6,7 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 
+import { preAgentFileSnapshots } from "../lib/execute-job.js";
 import { createFileSnapshotRuntime } from "../lib/file-snapshot.js";
 
 async function checkProbeOverlap(capture) {
@@ -64,6 +65,49 @@ test("exact snapshots overlap file probes and keep paths in input order", () =>
 test("changed snapshots overlap file probes and keep paths in input order", () =>
   checkProbeOverlap(async (runtime, cwd) => (await runtime.gitChangedFileSnapshotParts(cwd)).ordinary));
 
+test("continued worktree pre-spawn reads one snapshot and separates ordinary from ignored", async () => {
+  const ordinary = new Map([["tracked.js", "file:1"], [".env", "metadata:protected"]]);
+  const ignored = new Map([["coverage/", "group:1:"], ["cache.tmp", "metadata:ignored"]]);
+  const signal = new AbortController().signal;
+  const calls = [];
+  const runtime = {
+    async gitChangedFileSnapshotParts(cwd, options) {
+      calls.push({ cwd, options });
+      return { ordinary, ignored };
+    },
+  };
+  const views = await preAgentFileSnapshots(runtime, "/repo/worktree", { continued: true, signal });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cwd, "/repo/worktree");
+  assert.equal(calls[0].options.signal, signal);
+  assert.deepEqual([...views.beforeFiles], [
+    ["tracked.js", "file:1"],
+    [".env", "metadata:protected"],
+    ["coverage/", "group:1:"],
+    ["cache.tmp", "metadata:ignored"],
+  ]);
+  assert.equal(views.continuedPatchBefore, ordinary);
+  assert.deepEqual([...views.continuedPatchBefore.keys()], ["tracked.js", ".env"]);
+  const protectedViews = await preAgentFileSnapshots(runtime, "/repo/worktree", { continued: true, manifestProtected: true, signal });
+  assert.equal(protectedViews.beforeFiles.size, 0);
+  assert.equal(protectedViews.continuedPatchBefore, ordinary);
+  assert.deepEqual(calls[1].options, { includeIgnored: false, signal });
+});
+
+test("pre-spawn skips dry runs and keeps the ordinary checkout's snapshot options", async () => {
+  for (const options of [{ dryRun: true, continued: true }, { manifestProtected: true }]) {
+    assert.deepEqual(await preAgentFileSnapshots({}, "/repo", options), { beforeFiles: new Map(), continuedPatchBefore: null });
+  }
+  const beforeFiles = new Map([["source", "hash"]]);
+  const signal = new AbortController().signal;
+  const runtime = { gitChangedFileSnapshot: async (cwd, options) => {
+    assert.equal(cwd, "/repo");
+    assert.deepEqual(options, { includeIgnored: false, signal });
+    return beforeFiles;
+  } };
+  assert.deepEqual(await preAgentFileSnapshots(runtime, "/repo", { includeIgnored: false, signal }),
+    { beforeFiles, continuedPatchBefore: null });
+});
 
 async function withSnapshotFixture(run) {
   const temp = await realpath(tmpdir());
