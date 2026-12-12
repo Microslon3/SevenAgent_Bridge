@@ -3498,39 +3498,70 @@ function runningQueueRecords() {
   return [...QUEUE_JOBS.values()].filter((record) => ["running", "validating", "reviewing", "testing"].includes(record.status));
 }
 
-async function persistedRunningQueueRecords(cwd = "") {
-  if (effectiveQueueMode() !== "sqlite") {
-    return [];
-  }
+function runningQueueRecordsFromDb(db) {
+  const rows = db.prepare(
+    "SELECT record_json FROM opencode_jobs WHERE status IN ('running', 'validating', 'reviewing', 'testing')"
+  ).all();
+  return rows.flatMap((row) => {
+    try { return row.record_json ? [JSON.parse(row.record_json)] : []; }
+    catch { return []; }
+  });
+}
 
-  const db = await openLockDb(cwd);
+function pendingQueueIntegration(db, cwdKey) {
+  const comparableRoot = normalizeFilesystemCase(cwdKey);
+  return db.prepare(`
+    SELECT operation_id, cwd, status FROM integration_operations
+    WHERE status NOT IN (${INTEGRATION_RESOLVED_SQL})
+    ORDER BY updated_at, operation_id
+  `).all().find((row) => normalizeFilesystemCase(path.resolve(row.cwd || "")) === comparableRoot);
+}
+
+const QUEUE_ADVISORY_SNAPSHOT_TTL_MS = 1000;
+const QUEUE_ADVISORY_SNAPSHOT_MAX_CWDS = 8;
+
+// Only scheduler probes share a view. Keep the expiry sweep and all three reads
+// in one transaction, then close the connection before planning another job.
+async function queueAdvisoryState(snapshot, cwdKey) {
+  const cached = snapshot?.get(cwdKey);
+  if (cached && cached.expiresAt > Date.now()) return cached;
+  const db = await openLockDb(cwdKey);
+  let state;
   try {
-    const rows = db.prepare(
-      "SELECT record_json FROM opencode_jobs WHERE status IN ('running', 'validating', 'reviewing', 'testing')"
-    ).all();
-    return rows.flatMap((row) => {
-      try {
-        return row.record_json ? [JSON.parse(row.record_json)] : [];
-      } catch {
-        return [];
-      }
-    });
+    if (!snapshot) return { persisted: runningQueueRecordsFromDb(db) };
+    db.exec("BEGIN IMMEDIATE");
+    state = {
+      persisted: runningQueueRecordsFromDb(db),
+      operation: pendingQueueIntegration(db, cwdKey),
+      locks: listLocksFromDb(db),
+      expiresAt: Date.now() + QUEUE_ADVISORY_SNAPSHOT_TTL_MS,
+    };
+    db.exec("COMMIT");
+  } catch (error) {
+    if (snapshot) try { db.exec("ROLLBACK"); } catch { /* Preserve the original failure. */ }
+    throw error;
   } finally {
     closeDb(db);
   }
+
+  snapshot.delete(cwdKey);
+  while (snapshot.size >= QUEUE_ADVISORY_SNAPSHOT_MAX_CWDS) {
+    snapshot.delete(snapshot.keys().next().value);
+  }
+  snapshot.set(cwdKey, state);
+  return state;
 }
 
-async function findQueueWriteConflict(record) {
+async function findQueueWriteConflict(record, advisorySnapshot = null) {
   const cwdKey = path.resolve(record.cwd || process.cwd());
+  const pass = record.dryRun || record.request?.dryRun ? null : advisorySnapshot;
+  const state = effectiveQueueMode() === "sqlite" ? await queueAdvisoryState(pass, cwdKey) : null;
   const runningById = new Map(runningQueueRecords().map((running) => [running.jobId, running]));
-  if (effectiveQueueMode() === "sqlite") {
-    for (const persisted of await persistedRunningQueueRecords(cwdKey)) {
-      if (!runningById.has(persisted.jobId)) {
-        runningById.set(persisted.jobId, persisted);
-      }
-    }
+  for (const persisted of state?.persisted || []) {
+    if (!runningById.has(persisted.jobId)) runningById.set(persisted.jobId, persisted);
   }
 
+  let confirmedLocks;
   for (const running of runningById.values()) {
     if (running.jobId === record.jobId) {
       continue;
@@ -3549,8 +3580,10 @@ async function findQueueWriteConflict(record) {
     );
     if (conflict) {
       if (!QUEUE_JOBS.has(running.jobId)) {
-        const activeLocks = await listLocks(cwdKey);
-        const activeOverlap = activeLocks.some((lock) => conflictsWithActiveLock(
+        // Another process can acquire its lock after this pass read its running row.
+        // Confirm overlaps against live locks once per candidate.
+        confirmedLocks ??= await listLocks(cwdKey);
+        const activeOverlap = confirmedLocks.some((lock) => conflictsWithActiveLock(
           { lockType: record.mode === "read" ? "read" : "write", paths: queueLockPathsForRecord(record) },
           lock
         ));
@@ -3568,7 +3601,39 @@ async function findQueueWriteConflict(record) {
     }
   }
 
-  return await findQueueRecordRepositoryBlock(record, cwdKey);
+  return await findQueueRecordRepositoryBlock(record, cwdKey,
+    confirmedLocks && state?.locks ? { ...state, locks: confirmedLocks } : state);
+}
+
+function queueRepositoryBlockFromState(state, request, includeIntegration) {
+  if (includeIntegration && state.operation) {
+    const operation = state.operation;
+    return {
+      jobId: "",
+      operationId: operation.operation_id,
+      operationStatus: operation.status,
+      paths: [REPOSITORY_SCOPE_LOCK_PATH],
+      source: "integration",
+      errorType: "integration_recovery_pending",
+      reason: operation.status === "quarantined"
+        ? `Waiting for quarantined integration operation ${operation.operation_id} of this repository to be recovered; see diagnose_opencode_bridge, and resolve_integration_quarantine if it does not clear.`
+        : `Waiting for integration operation ${operation.operation_id} (${operation.status}) of this repository to finish.`,
+    };
+  }
+  for (const lock of state.locks || []) {
+    const conflict = conflictsWithActiveLock(request, lock);
+    if (!conflict) continue;
+    const overlap = (conflict.overlap || []).filter(Boolean);
+    return {
+      jobId: "",
+      lockId: lock.id,
+      paths: overlap.length ? overlap : conflict.paths || [],
+      source: "lock",
+      errorType: "write_lock_conflict",
+      reason: `Waiting for the active ${lock.origin || "legacy"} ${lock.lockType} lock ${lock.id} (${lock.agent || "unknown"}) to release: ${(overlap.length ? overlap : conflict.paths || []).join(", ") || "the repository"}`,
+    };
+  }
+  return null;
 }
 
 // What acquireHardLock would refuse for this record, read without taking anything: an
@@ -3576,48 +3641,18 @@ async function findQueueWriteConflict(record) {
 // from direct runs, manual locks, integrations and finalizers. Without it the scheduler
 // claimed the job and ran agent discovery and attestation before the lock failed, every
 // poll, and reported every refusal as a queue lock conflict.
-async function findQueueRecordRepositoryBlock(record, cwdKey = path.resolve(record.cwd || process.cwd())) {
+async function findQueueRecordRepositoryBlock(record, cwdKey = path.resolve(record.cwd || process.cwd()), advisoryState = null) {
   // A dry run never takes a hard lock, so nothing here could refuse it.
   if (record.dryRun || record.request?.dryRun) return null;
   const lockType = record.mode === "read" ? "read" : "write";
   const request = { lockType, paths: queueLockPathsForRecord(record), origin: "internal" };
+  if (advisoryState?.locks) {
+    return queueRepositoryBlockFromState(advisoryState, request, lockType !== "read");
+  }
   const db = await openLockDb(cwdKey);
   try {
-    if (lockType !== "read") {
-      const comparableRoot = normalizeFilesystemCase(path.resolve(cwdKey));
-      const operation = db.prepare(`
-        SELECT operation_id, cwd, status FROM integration_operations
-        WHERE status NOT IN (${INTEGRATION_RESOLVED_SQL})
-        ORDER BY updated_at, operation_id
-      `).all().find((row) => normalizeFilesystemCase(path.resolve(row.cwd || "")) === comparableRoot);
-      if (operation) {
-        return {
-          jobId: "",
-          operationId: operation.operation_id,
-          operationStatus: operation.status,
-          paths: [REPOSITORY_SCOPE_LOCK_PATH],
-          source: "integration",
-          errorType: "integration_recovery_pending",
-          reason: operation.status === "quarantined"
-            ? `Waiting for quarantined integration operation ${operation.operation_id} of this repository to be recovered; see diagnose_opencode_bridge, and resolve_integration_quarantine if it does not clear.`
-            : `Waiting for integration operation ${operation.operation_id} (${operation.status}) of this repository to finish.`,
-        };
-      }
-    }
-    for (const lock of listLocksFromDb(db)) {
-      const conflict = conflictsWithActiveLock(request, lock);
-      if (!conflict) continue;
-      const overlap = (conflict.overlap || []).filter(Boolean);
-      return {
-        jobId: "",
-        lockId: lock.id,
-        paths: overlap.length ? overlap : conflict.paths || [],
-        source: "lock",
-        errorType: "write_lock_conflict",
-        reason: `Waiting for the active ${lock.origin || "legacy"} ${lock.lockType} lock ${lock.id} (${lock.agent || "unknown"}) to release: ${(overlap.length ? overlap : conflict.paths || []).join(", ") || "the repository"}`,
-      };
-    }
-    return null;
+    const operation = lockType === "read" ? null : pendingQueueIntegration(db, cwdKey);
+    return queueRepositoryBlockFromState({ operation, locks: operation ? [] : listLocksFromDb(db) }, request, lockType !== "read");
   } finally {
     closeDb(db);
   }
