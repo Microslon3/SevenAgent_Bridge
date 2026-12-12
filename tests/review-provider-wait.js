@@ -7,6 +7,7 @@ import path from "node:path";
 import { fork } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { performance } from "node:perf_hooks";
+import { DatabaseSync } from "node:sqlite";
 import { createProviderLeaseRuntime } from "../lib/provider-leases.js";
 import { createOpenCodeRunRuntime } from "../lib/opencode-run.js";
 import { providerWaitBudget, providerWaitProgressStorage } from "../lib/provider-wait.js";
@@ -479,9 +480,9 @@ async function measuredLeaseRuntime() {
       openingAt = performance.now();
       await I.assertNoLinkedPath(...args);
     },
-    ensureTableColumn: (handle, ...args) => {
-      I.ensureTableColumn(handle, ...args);
-      if (!profile.enabled || handles.has(handle)) return;
+    openProviderDatabase: dbPath => {
+      const handle = new DatabaseSync(dbPath);
+      if (!profile.enabled) return handle;
       handles.add(handle);
       profile.opens++;
       const exec = handle.exec.bind(handle);
@@ -496,6 +497,7 @@ async function measuredLeaseRuntime() {
         }
         return result;
       };
+      return handle;
     },
     closeDb: handle => {
       if (handles.has(handle)) profile.closes++;
