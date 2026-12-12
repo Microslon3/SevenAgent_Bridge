@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, open, readFile, utimes, writeFile, rm } from "node:fs/promises";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
+import { runInNewContext } from "node:vm";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { v2AgentMetadata, v2BridgeCommand, v2BridgeOutput, v2ModelEvents, v2OperatorRouteConfig, v2ScopedWorkerConfig, verifyV2ScopedConfig, verifyV2ScopedReader } from "../lib/opencode-v2.js";
@@ -51,6 +54,176 @@ const requiredToolPolicy = createAgentPolicyRuntime({ USER_HOME_DIR: tmpdir(), S
 const denyAll = { action: "*", resource: "*", effect: "deny" };
 const allowRead = { action: "read", resource: "*", effect: "allow" };
 const readPlugin = { id: "opencode.tool.read", source: { type: "builtin" }, features: { server: true }, state: { status: "active" } };
+
+// Exercise the real discovery chain without loading the MCP server or touching an operator profile.
+const bridgeSource = await readFile(new URL("../bridge-runtime.js", import.meta.url), "utf8");
+function section(start, end) {
+  const first = bridgeSource.indexOf(start);
+  const last = bridgeSource.indexOf(end, first);
+  assert.ok(first >= 0 && last > first, start);
+  return bridgeSource.slice(first, last);
+}
+
+test("V2 fingerprints all executable bytes even with the same size and restored mtime", async t => {
+  const fingerprint = runInNewContext(section("async function v2ExecutableFingerprint(", "async function attestationFingerprint(")
+    + "\nv2ExecutableFingerprint", { lstat, open, createHash, Buffer });
+  const root = await mkdtemp(path.join(tmpdir(), "v2-executable-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "fixture");
+  const bytes = Buffer.alloc(300001, 1);
+  const time = new Date("2025-01-01T00:00:00Z");
+  await writeFile(file, bytes);
+  await utimes(file, time, time);
+  const first = await fingerprint(file);
+  assert.equal(first.at(-1), createHash("sha256").update(bytes).digest("hex"));
+  bytes[bytes.length - 1]++;
+  await writeFile(file, bytes);
+  await utimes(file, time, time);
+  const second = await fingerprint(file);
+  assert.deepEqual(first.slice(0, -1), second.slice(0, -1));
+  assert.notEqual(first.at(-1), second.at(-1));
+  assert.equal(await fingerprint(root), null);
+});
+
+function discoveryFixture() {
+  const agent = { id: "reviewer", mode: "primary", system: "private-prompt", model: { providerID: "test", id: "fixture" },
+    permissions: [denyAll, allowRead, { action: "skill", resource: "*", effect: "allow" }] };
+  const state = {
+    calls: 0, policies: 0, ttl: 60000, input: "a", env: { XDG_DATA_HOME: "account-a" }, profile: null,
+    policy: { ok: true, mode: "pure", plugins: [] },
+    inventory: { agents: [agent], skills: [{ id: "one", path: "/managed/one/SKILL.md" }],
+      builtinTools: v2.v2BuiltinToolInventory({ data: [readPlugin] }) },
+  };
+  const runtime = runInNewContext([
+    section("async function runSingleFlight(", "// Attestation results"),
+    section("const attestationCacheStatus =", "function attestationCacheTtlMs("),
+    section("function parseAgentList(", "async function debugAgentExists("),
+    section("const managedSkillDebugFlights =", "// Speed-up option 3"),
+    section("async function readAgentDebugMetadata(", "function activeModelOverrideAllowlist("),
+    section("const v2InventoryFlights =", "async function createAttestedOpenCodeRuntime("),
+    "({ withAttestationFingerprintScope, finishAttestationFingerprintScope, listAvailableAgents, readAgentDebugMetadata, readAgentDebugMetadataUncached, safeOpenCodeCommand })",
+  ].join("\n"), {
+    path, process, AsyncLocalStorage, createHash, v2BridgeCommand, v2BridgeOutput,
+    CONFIG: { openCodeCliMajor: "2", attestationCommandTimeoutMs: 1000 },
+    sharedAttestationCache: { withAttestationFingerprintScope: fn => fn(), finishAttestationFingerprintScope() {} },
+    cachedAttestation: (_key, fn) => fn(), attestationCacheTtlMs: () => state.ttl,
+    attestationFingerprint: async () => state.input, attestationCwdKey: String, agentMetadataCacheKey: String,
+    OPENCODE_EXE: "fixture", BRIDGE_RUNTIME_DIR: ".", RELEASE_REQUIRED_MANAGED_AGENTS: ["reviewer"],
+    openCodeProfileRuntime: { current: () => state.profile }, buildOpenCodeEnv: () => state.env,
+    normalizePathForCompare: String, summarizeStderr: String,
+    normalizeAgentDebugMetadata: requiredToolPolicy.normalizeAgentDebugMetadata,
+    verifyExternalPluginPolicy: async () => { state.policies++; return state.policy; },
+    managedAgentSourceProfileError: async () => { state.afterAgent?.(); return null; },
+    managedSkillPolicyError: async (_agent, { debugSkills, metadata }) =>
+      metadata.skillDenied || debugSkills?.[0]?.location === "/managed/one/SKILL.md"
+        ? null : { errorType: "managed_skill_integrity_failed" },
+    runSpawnCommand: async () => {
+      state.calls++;
+      await new Promise(resolve => setImmediate(resolve));
+      return state.failure || { exitCode: 0, stdout: JSON.stringify(state.inventory), stderr: "" };
+    },
+  });
+  const read = (options = {}, cwd = "/fixture") => runtime.readAgentDebugMetadata("reviewer", cwd, options);
+  return { state, read, ...runtime };
+}
+
+test("V2 shares one cold inventory within discovery and projects each admission separately", async () => {
+  const f = discoveryFixture();
+  await f.withAttestationFingerprintScope(async () => {
+    const list = await f.listAvailableAgents("/fixture");
+    assert.equal(list.agents.get("reviewer"), "primary");
+    const role = await f.read();
+    assert.equal(role.ok, true);
+    assert.equal(role.metadata.skillDenied, false);
+    assert.equal(f.state.calls, 1);
+    assert.equal(f.state.policies, 4);
+    assert.doesNotMatch(JSON.stringify([list, role]), /private-prompt|XDG_DATA_HOME/);
+    f.finishAttestationFingerprintScope();
+    assert.ok((await f.read()).ok);
+    assert.equal(f.state.calls, 2);
+  });
+  assert.ok((await f.readAgentDebugMetadataUncached("reviewer", "/fixture")).ok);
+  assert.equal(f.state.calls, 3);
+});
+
+test("V2 metadata shares in-flight reads but never retains a completed inventory across calls", async () => {
+  const f = discoveryFixture();
+  assert.ok((await Promise.all([f.read(), f.read()])).every(r => r.ok));
+  assert.equal(f.state.calls, 1);
+  assert.ok((await f.read()).ok);
+  assert.equal(f.state.calls, 2);
+  for (const forcePure of [true, false]) {
+    assert.ok((await f.read({ forcePure, runtimeContext: { root: "/private", env: f.state.env } })).ok);
+  }
+  assert.equal(f.state.calls, 6);
+  f.state.input = null;
+  assert.ok((await f.read()).ok);
+  assert.equal(f.state.calls, 8);
+});
+
+test("V2 never hands a list to another cwd, expired scope or explicitly uncached read", async () => {
+  for (const boundary of ["cwd", "finished", "expired", "fresh"]) {
+    const f = discoveryFixture();
+    await f.withAttestationFingerprintScope(async () => {
+      await f.listAvailableAgents("/fixture");
+      if (boundary === "finished") f.finishAttestationFingerprintScope();
+      if (boundary === "expired") f.state.ttl = 0;
+      const result = boundary === "fresh" ? await f.readAgentDebugMetadataUncached("reviewer", "/fixture")
+        : await f.read({}, boundary === "cwd" ? "/elsewhere" : "/fixture");
+      if (boundary === "cwd") {
+        assert.equal(result.ok, false);
+        assert.match(result.error, /inputs changed/);
+      } else {
+        assert.equal(result.ok, true);
+        assert.equal(f.state.calls, 2, boundary);
+      }
+    });
+  }
+});
+
+test("V2 concurrent commands join one helper only for the same non-private inputs", async () => {
+  const f = discoveryFixture();
+  const commands = [["agent", "list"], ["debug", "agent", "reviewer"], ["debug", "skill"]];
+  const call = (args, options) => f.safeOpenCodeCommand(args, "/fixture", 1000, options);
+  const results = await Promise.all(commands.map(args => call(args)));
+  assert.ok(results.every(result => result.exitCode === 0));
+  assert.equal(f.state.calls, 1);
+  await Promise.all([call(commands[0]), call(commands[1], { runtimeContext: { env: f.state.env } })]);
+  assert.equal(f.state.calls, 3);
+});
+
+test("V2 refuses stale skill evidence and repeats plugin admission before projecting it", async () => {
+  for (const change of [
+    s => { s.input = "b"; }, s => { s.input = null; }, s => { s.env.XDG_DATA_HOME = "account-b"; },
+    s => { s.profile = { id: "other" }; }, s => { s.policy = { ok: true, mode: "allowlisted" }; },
+    s => { s.policy = { ok: false, error: "blocked" }; },
+  ]) {
+    const f = discoveryFixture();
+    f.state.afterAgent = () => change(f.state);
+    const result = await f.read();
+    assert.equal(result.errorType, "managed_skill_integrity_failed", String(change));
+    assert.equal(f.state.calls, 1);
+    assert.equal(f.state.policies, 3);
+  }
+});
+
+test("V2 rejects invalid projections and retries with a new helper after failure", async () => {
+  const f = discoveryFixture();
+  for (const failure of [{ exitCode: 1, stderr: "failed" }, { exitCode: 0, stdout: "{" }]) {
+    f.state.failure = failure;
+    assert.equal((await f.read()).ok, false);
+  }
+  f.state.failure = null;
+  const { agents, skills } = f.state.inventory;
+  agents.push(agents[0]);
+  assert.equal((await f.read()).ok, false);
+  agents.pop();
+  skills[0].path = "/wrong/one/SKILL.md";
+  assert.equal((await f.read()).errorType, "managed_skill_integrity_failed");
+  agents[0].permissions.push({ action: "skill", resource: "*", effect: "deny" });
+  assert.ok((await f.read()).ok);
+  assert.equal(f.state.calls, 5);
+});
 
 function v2RequiredToolCheck({ mode = "primary", entries = [readPlugin], permissions = [denyAll, allowRead], requiredTools = ["read"], pure = true } = {}) {
   const command = v2BridgeCommand(["debug", "agent", "reviewer"]);

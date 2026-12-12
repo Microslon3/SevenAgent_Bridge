@@ -810,8 +810,26 @@ const sharedAttestationCache = createAttestationCacheRuntime({
   flightLeaseMs: CONFIG.attestationCommandTimeoutMs * 5 + 60_000,
 });
 const attestationCacheStatus = sharedAttestationCache.attestationCacheStatus;
-const withAttestationFingerprintScope = sharedAttestationCache.withAttestationFingerprintScope;
-const finishAttestationFingerprintScope = sharedAttestationCache.finishAttestationFingerprintScope;
+// A cold list may hand its inventory to the next metadata read in this discovery.
+// The shared cache still ends its own fingerprint snapshot on a miss. Each
+// projection below checks current inputs independently of that snapshot.
+const v2Discovery = new AsyncLocalStorage();
+function withAttestationFingerprintScope(operation) {
+  if (CONFIG.openCodeCliMajor !== "2") return sharedAttestationCache.withAttestationFingerprintScope(operation);
+  return sharedAttestationCache.withAttestationFingerprintScope(() => v2Discovery.run({}, async () => {
+    try { return await operation(); }
+    finally { finishAttestationFingerprintScope(); }
+  }));
+}
+
+function finishAttestationFingerprintScope() {
+  const discovery = v2Discovery.getStore();
+  if (discovery) {
+    discovery.closed = true;
+    discovery.pending = null;
+  }
+  sharedAttestationCache.finishAttestationFingerprintScope();
+}
 
 function attestationCacheTtlMs() {
   if (attestationCacheTtlOverride !== null) return attestationCacheTtlOverride;
@@ -819,6 +837,7 @@ function attestationCacheTtlMs() {
 }
 
 function clearAttestationCache() {
+  finishAttestationFingerprintScope();
   sharedAttestationCache.clearAttestationCache();
 }
 
@@ -831,6 +850,28 @@ async function statFingerprint(filePath) {
   }
 }
 
+// A V2 discovery verifies the executable between projections. Reuse a bounded
+// buffer throughout each pass, even for a large native OpenCode binary.
+async function v2ExecutableFingerprint(file) {
+  const before = await lstat(file);
+  if (!before.isFile()) return null;
+  const handle = await open(file, "r");
+  try {
+    const hash = createHash("sha256");
+    const buffer = Buffer.allocUnsafe(128 * 1024);
+    let remaining = before.size;
+    while (remaining > 0) {
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(remaining, buffer.length));
+      if (!bytesRead) return null;
+      hash.update(buffer.subarray(0, bytesRead));
+      remaining -= bytesRead;
+    }
+    const sameFile = details => ["dev", "ino", "mode", "size", "mtimeMs", "ctimeMs"].every(k => details[k] === before[k]);
+    if (!sameFile(await handle.stat()) || !sameFile(await lstat(file))) return null;
+    return [before.mode, before.size, before.mtimeMs, hash.digest("hex")];
+  } finally { await handle.close(); }
+}
+
 async function attestationFingerprint(key = "") {
   const profile = openCodeProfileRuntime.current();
   const configDirectory = profile?.configDir || DEFAULT_OPENCODE_CONFIG_DIR;
@@ -841,8 +882,16 @@ async function attestationFingerprint(key = "") {
   if (!executable || !BRIDGE_LIB_SHA256_AT_STARTUP) return null;
   const env = buildOpenCodeEnv();
   const envIdentity = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith("GIT_")).sort(([a], [b]) => a.localeCompare(b)));
-  const tracked = [...configFiles, OPENCODE_AGENT_DIR, OPENCODE_SKILL_DIR, executable];
+  const tracked = [...configFiles, OPENCODE_AGENT_DIR, OPENCODE_SKILL_DIR];
+  let executableFingerprint;
   try {
+    if (CONFIG.openCodeCliMajor === "2") {
+      executableFingerprint = await v2ExecutableFingerprint(executable);
+      if (!executableFingerprint) return null;
+      if (profile) tracked.push(...(profile.skillPaths || []), path.join(USER_HOME_DIR, ".agents", "skills"));
+    } else {
+      tracked.push(executable);
+    }
     const managed = managedOpenCodeConfigDirectories();
     for (const directory of [configDirectory, ...managed, path.join(env.HOME, ".opencode")]) {
       tracked.push(...["opencode.json", "opencode.jsonc", "config.json", "agents", "agent", "skills", "skill", "plugins", "plugin"].map((name) => path.join(directory, name)));
@@ -883,6 +932,7 @@ async function attestationFingerprint(key = "") {
     plugins: profile ? (profile.pluginManifestPath ? [profile.pluginManifestSha256] : []) : CONFIG.allowExternalPlugins ? CONFIG.externalPluginAllowlist : [],
     manifestPin: expectedManifestSha256,
     executable,
+    executableFingerprint,
   });
 }
 
@@ -1748,11 +1798,12 @@ async function listAvailableAgents(cwd, { forcePure = false } = {}) {
 }
 
 async function listAvailableAgentsUncached(cwd, { forcePure = false } = {}) {
-  const result = await safeOpenCodeCommand(["agent", "list"], cwd, CONFIG.attestationCommandTimeoutMs, { forcePure });
-  return {
-    result,
-    agents: parseAgentList(result.stdout || result.stderr),
-  };
+  const discovery = v2Discovery.getStore();
+  const inventory = discovery && !discovery.closed && !forcePure && attestationCacheTtlMs() > 0 ? {} : null;
+  const result = await safeOpenCodeCommand(["agent", "list"], cwd, CONFIG.attestationCommandTimeoutMs, { forcePure, inventory });
+  const agents = parseAgentList(result.stdout || result.stderr);
+  if (discovery && !discovery.closed) discovery.pending = result.exitCode === 0 && agents.size ? inventory : null;
+  return { result, agents };
 }
 
 async function debugAgentExists(agent, cwd, { forcePure = false } = {}) {
@@ -1994,9 +2045,10 @@ async function managedSkillSourceEvidence(sourceRoot = OPENCODE_SKILL_DIR) {
 
 const managedSkillDebugFlights = new Map();
 
-async function readManagedSkillDebugMetadata(cwd, { forcePure = false, runtimeContext = null, verifiedPluginPolicy = null } = {}) {
-  const read = () => safeOpenCodeCommand(["debug", "skill"], cwd, CONFIG.attestationCommandTimeoutMs, { forcePure, runtimeContext, verifiedPluginPolicy });
-  if (forcePure || runtimeContext) return read();
+async function readManagedSkillDebugMetadata(cwd, { forcePure = false, runtimeContext = null, verifiedPluginPolicy = null, inventory = null } = {}) {
+  const read = () => safeOpenCodeCommand(["debug", "skill"], cwd, CONFIG.attestationCommandTimeoutMs, { forcePure, runtimeContext, verifiedPluginPolicy, inventory });
+  // V2 coalesces the underlying helper with a stronger key than cwd alone.
+  if (forcePure || runtimeContext || inventory) return read();
   const key = normalizePathForCompare(path.resolve(cwd || process.cwd()));
   return runSingleFlight(managedSkillDebugFlights, key, read);
 }
@@ -2052,6 +2104,9 @@ async function withWorktreeConfigTreeHash(worktreeIdentity) {
 }
 
 async function readAgentDebugMetadata(agent, cwd, { forcePure = false, runtimeContext = null, verifiedPluginPolicy = null, worktreeIdentity = null } = {}) {
+  const discovery = v2Discovery.getStore();
+  const pending = discovery?.pending;
+  if (discovery) discovery.pending = null;
   if (forcePure || runtimeContext) {
     return readAgentDebugMetadataUncached(agent, cwd, { forcePure, runtimeContext, verifiedPluginPolicy });
   }
@@ -2061,19 +2116,25 @@ async function readAgentDebugMetadata(agent, cwd, { forcePure = false, runtimeCo
     : worktreeIdentity;
   return cachedAttestation(
     agentMetadataCacheKey(agent, cwd, identity),
-    () => readAgentDebugMetadataUncached(agent, cwd, { verifiedPluginPolicy }),
+    () => readAgentDebugMetadataUncached(agent, cwd, {
+      verifiedPluginPolicy,
+      inventory: !worktreeIdentity && !discovery?.closed && pending?.bundle
+        && Date.now() - pending.bundle.at < attestationCacheTtlMs() ? pending : null,
+    }),
     (value) => Boolean(value?.ok),
   );
 }
 
-async function readAgentDebugMetadataUncached(agent, cwd, { forcePure = false, runtimeContext = null, verifiedPluginPolicy = null } = {}) {
+async function readAgentDebugMetadataUncached(agent, cwd, { forcePure = false, runtimeContext = null, verifiedPluginPolicy = null, inventory = null } = {}) {
   const pluginPolicy = forcePure
     ? { ok: true, mode: "pure", plugins: [] }
     : verifiedPluginPolicy || await verifyExternalPluginPolicy(cwd);
   if (!pluginPolicy.ok) {
     return { ok: false, errorType: pluginPolicy.errorType, error: pluginPolicy.error, metadata: null, pluginPolicy };
   }
-  const result = await safeOpenCodeCommand(["debug", "agent", agent], cwd, CONFIG.attestationCommandTimeoutMs, { forcePure, runtimeContext, verifiedPluginPolicy: pluginPolicy });
+  if (CONFIG.openCodeCliMajor === "2" && !forcePure && !runtimeContext) inventory ??= {};
+  const options = { forcePure, runtimeContext, verifiedPluginPolicy: pluginPolicy, inventory };
+  const result = await safeOpenCodeCommand(["debug", "agent", agent], cwd, CONFIG.attestationCommandTimeoutMs, options);
   if (result.exitCode !== 0) {
     return { ok: false, errorType: "agent_metadata_unavailable", error: summarizeStderr(result.stderr), metadata: null };
   }
@@ -2090,7 +2151,7 @@ async function readAgentDebugMetadataUncached(agent, cwd, { forcePure = false, r
       && metadata.skillDenied !== true
       && RELEASE_REQUIRED_MANAGED_AGENTS.some((item) => item.toLowerCase() === String(agent || "").toLowerCase());
     if (managedSkillAttestationRequired) {
-      const skillResult = await readManagedSkillDebugMetadata(cwd, { forcePure, runtimeContext, verifiedPluginPolicy: pluginPolicy });
+      const skillResult = await readManagedSkillDebugMetadata(cwd, options);
       if (skillResult.exitCode !== 0) {
         return {
           ok: false,
@@ -2160,17 +2221,40 @@ async function attestContractorNestedAgents(cwd, { forcePure = false, worktreeId
 const { exactPluginSpecifier, parseJsoncObject, pluginSpecsFromConfigText, hashExactTree, readPluginConfigSource, verifyNoLocalPluginDirectory, openCodeProjectConfigDirectories, managedOpenCodeConfigDirectories, exactPluginPackageName, pluginConfigCandidatePaths, expectedOpenCodePluginResolution, verifyV2ExternalPluginPolicyUnshared, verifyExternalPluginPolicyUnshared, externalPluginPolicyFlights, verifyExternalPluginPolicy } = createPluginPolicyRuntime({ CONFIG, DEFAULT_OPENCODE_CACHE_HOME, DEFAULT_OPENCODE_CONFIG_DIR, OPENCODE_AGENT_DIR, OPENCODE_SKILL_DIR, RELEASE_REQUIRED_MANAGED_AGENTS, REQUIRED_MANAGED_SKILLS, OPENCODE_EXE, assertNoLinkedPath, buildOpenCodeEnv, cachedAttestation, getOpenCodeWorkerProfile: () => openCodeProfileRuntime.current(), logEvent, parseJsonText, resolveProjectStateRoot, runCommand, runSingleFlight, sha256File, staleBridgeProcessHint, summarizeStderr });
 
 const v2InventoryFlights = new Map();
-async function safeOpenCodeCommand(args, cwd, timeoutMs = 1000 * 30, { forcePure = false, runtimeContext = null, verifiedPluginPolicy = null } = {}) {
+async function readV2Inventory(cwd, timeoutMs, env, policy, inventory, isolated) {
+  const spawnInventory = () => runSpawnCommand(process.execPath,
+    [path.join(BRIDGE_RUNTIME_DIR, "bin", "opencode-v2-inventory.js"), OPENCODE_EXE], cwd, timeoutMs, env);
+  if (isolated) return spawnInventory();
+  // Hash before the helper and again at each reuse. Never substitute a scoped
+  // cache fingerprint, or retain the environment or raw response in a cache.
+  const input = await attestationFingerprint(cwd);
+  const profile = openCodeProfileRuntime.current();
+  const key = createHash("sha256").update(JSON.stringify([
+    cwd, env, profile?.id, profile?.pluginManifestPath, policy.mode, policy.manifestSha256, policy.plugins, input,
+  ])).digest("hex");
+  if (inventory?.bundle) {
+    if (!input || key !== inventory.bundle.key) {
+      return { exitCode: "opencode_v2_inputs_changed", stdout: "", stderr: "OpenCode V2 inventory inputs changed during attestation." };
+    }
+    return { exitCode: 0, stdout: inventory.bundle.stdout, stderr: "" };
+  }
+  const result = await runSingleFlight(v2InventoryFlights, key, spawnInventory);
+  if (inventory && input && result.exitCode === 0) {
+    inventory.bundle = Object.freeze({ key, stdout: result.stdout, at: Date.now() });
+  }
+  return result;
+}
+
+async function safeOpenCodeCommand(args, cwd, timeoutMs = 1000 * 30, { forcePure = false, runtimeContext = null, verifiedPluginPolicy = null, inventory = null } = {}) {
   const activeProfile = openCodeProfileRuntime.current();
   const externalPluginsAllowed = activeProfile ? Boolean(activeProfile.pluginManifestPath) : CONFIG.allowExternalPlugins;
   const pure = forcePure || !externalPluginsAllowed;
-  let builtinToolsApproved = false;
+  let policy = null;
   // V2 has no --pure switch. Discovery itself activates plugins, so validate the
   // pure profile before starting even a read-only inventory process.
   if (CONFIG.openCodeCliMajor === "2") {
-    const policy = await verifyExternalPluginPolicy(cwd);
+    policy = await verifyExternalPluginPolicy(cwd);
     if (!policy.ok) return { stdout: "", stderr: policy.error, exitCode: "plugin_policy_rejected", pluginPolicy: policy };
-    builtinToolsApproved = policy.mode === "pure";
   }
   if (!pure) {
     const pluginPolicy = verifiedPluginPolicy || await verifyExternalPluginPolicy(cwd);
@@ -2188,12 +2272,11 @@ async function safeOpenCodeCommand(args, cwd, timeoutMs = 1000 * 30, { forcePure
     const isolatedRuntime = runtimeContext || ownedRuntime;
     const executionEnv = isolatedRuntime?.env || buildOpenCodeEnv();
     const commandResult = ["skills", "agent", "list"].includes(v2Command?.kind)
-      ? await runSingleFlight(v2InventoryFlights, JSON.stringify([cwd, executionEnv]), () => runSpawnCommand(process.execPath,
-        [path.join(BRIDGE_RUNTIME_DIR, "bin", "opencode-v2-inventory.js"), OPENCODE_EXE], cwd, timeoutMs, executionEnv))
+      ? await readV2Inventory(cwd, timeoutMs, executionEnv, policy, inventory, forcePure || isolatedRuntime)
       : await runCommand(OPENCODE_EXE, commandArgs, cwd, timeoutMs, executionEnv);
     result = { ...commandResult, isolatedRuntimeRoot: isolatedRuntime?.root || "" };
     if (v2Command && result.exitCode === 0) {
-      try { result.stdout = v2BridgeOutput(v2Command, result.stdout, { builtinToolsApproved }); }
+      try { result.stdout = v2BridgeOutput(v2Command, result.stdout, { builtinToolsApproved: policy.mode === "pure" }); }
       catch (error) { result = { ...result, stdout: "", stderr: error.message, exitCode: "opencode_v2_metadata_invalid" }; }
     }
   } finally {
