@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { test } from "node:test";
 
 import { createOpenCodeEventRuntime } from "../lib/opencode-events.js";
+import { createEventParseMemo } from "../lib/opencode-run.js";
 import { createCommandRuntime } from "../lib/run-command.js";
 
 const platformSuffix = process.platform === "win32" ? ".exe" : "";
@@ -113,4 +114,69 @@ test("absent or invalid binaries and invalid measurements retain compatibility b
   assert.deepEqual(await missing.inspectOpenCodeEventStreamWithNativeMetrics(stdout), expected);
   const disabled = createOpenCodeEventRuntime({ CONFIG, rustCore: "relative.exe", runCommand: () => assert.fail() });
   assert.deepEqual(await disabled.inspectOpenCodeEventStreamWithNativeMetrics(stdout), expected);
+});
+
+test("the event parse memo reuses exact lines, isolates attempts and bounds its cache", () => {
+  const line = JSON.stringify(step("root", 5));
+  const reader = createEventParseMemo();
+  const parsed = reader()(line);
+  assert.equal(reader()(line), parsed);
+  assert.notEqual(reader()(" " + line), parsed);
+  assert.notEqual(createEventParseMemo()()(line), parsed);
+
+  const failures = [];
+  for (let index = 0; index < 2; index++) {
+    try {
+      reader()("{broken");
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  assert.equal(failures.length, 2);
+  assert.notEqual(failures[0], failures[1]);
+  assert.equal(reader()(line), parsed);
+
+  const entries = createEventParseMemo();
+  const first = entries();
+  const replay = entries();
+  for (let index = 0; index < 512; index++) assert.equal(first(line), replay(line));
+  assert.notEqual(first(line), replay(line));
+
+  const sized = createEventParseMemo();
+  const large = JSON.stringify({ pad: "x".repeat(400_000) });
+  const live = sized();
+  const finish = sized();
+  assert.equal(live(large), finish(large));
+  assert.notEqual(live(large), finish(large));
+});
+
+test("JS and native fallback share memoized parsing of malformed and unterminated streams", async () => {
+  const trailing = JSON.stringify(step("root", 9));
+  const stdout = stream(start, "{broken", step("root", 2), final) + "\n" + trailing;
+  const stderr = "native helper unavailable";
+  const expected = js.inspectOpenCodeEventStream(stdout, stderr);
+  const runtime = createOpenCodeEventRuntime({
+    CONFIG, rustCore, runCommand: async () => ({ exitCode: 125 }),
+  });
+  const calls = [];
+  const reader = createEventParseMemo();
+  const live = reader();
+  const first = live(JSON.stringify(start));
+  const createEventReader = () => {
+    const parse = reader();
+    return line => {
+      calls.push(line);
+      const event = parse(line);
+      if (line === JSON.stringify(start)) assert.equal(event, first);
+      return event;
+    };
+  };
+  assert.deepEqual(js.inspectOpenCodeEventStream(stdout, stderr, { createEventReader }), expected);
+  calls.length = 0;
+  const actual = await runtime.inspectOpenCodeEventStreamWithNativeMetrics(stdout, stderr, {
+    createEventReader,
+  });
+  assert.deepEqual(actual, expected);
+  assert.ok(calls.includes("{broken"));
+  assert.ok(calls.includes(trailing));
 });
