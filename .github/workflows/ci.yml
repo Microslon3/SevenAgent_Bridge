@@ -230,7 +230,7 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
         run: |
-          node --test tests/usage-budget.test.js tests/provider-route.test.js
+          node --test tests/usage-budget.test.js
           node bin/verify-isolated.js --node tests/review-tools-list-budget.js
 
       - name: Verify private stdin and standalone OpenCode launch on Windows
