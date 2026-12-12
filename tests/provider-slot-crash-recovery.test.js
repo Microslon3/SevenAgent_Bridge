@@ -239,6 +239,34 @@ test("a replaced provider database is reinitialized and external schema changes 
   );
 });
 
+test("deleting the provider database clears cached initialization before recreation", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "provider-slot-init-delete-"));
+  const dbPath = path.join(root, PROVIDER_DB_FILE);
+  const handles = [];
+  const counters = { ensureTableColumn: 0 };
+  const runtime = createLeaseTestRuntime(root, counters);
+  t.after(() => {
+    closeTrackedHandles(handles);
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  await openTracked(runtime, handles);
+  await openTracked(runtime, handles);
+  assert.equal(counters.ensureTableColumn, 3, "the warm cache must skip reinitialization");
+
+  closeTrackedHandles(handles);
+  rmSync(dbPath, { force: true, maxRetries: 3 });
+  rmSync(`${dbPath}-wal`, { force: true, maxRetries: 3 });
+  rmSync(`${dbPath}-shm`, { force: true, maxRetries: 3 });
+
+  const recreated = await openTracked(runtime, handles);
+  assert.equal(counters.ensureTableColumn, 6, "a recreated database must run schema initialization again");
+  assert.ok(
+    recreated.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'provider_cooldowns'").get(),
+    "the recreated database must have its full schema"
+  );
+});
+
 test("simultaneous provider lease opens initialize a fresh database safely", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "provider-slot-init-concurrent-"));
   const handles = [];
@@ -278,6 +306,7 @@ test("a failed provider migration rolls back and the next open retries it", asyn
   const probe = new DatabaseSync(dbPath);
   try {
     assert.equal(probe.prepare("SELECT name FROM pragma_table_info('provider_leases') WHERE name = 'heartbeat_at'").get(), undefined);
+    assert.equal(probe.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'provider_cooldowns'").get(), undefined);
   } finally {
     probe.close();
   }
