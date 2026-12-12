@@ -174,6 +174,31 @@ test("B-022: step_finish token usage is summed and does not end the turn", async
 });
 
 // ---------------------------------------------------------------------------- B-024 / B-025
+test("B-024/B-025: delayed summaries include the entire interval since the last mark exactly once", () => {
+  const clockBaseMs = Date.parse("2026-09-29T10:00:00.000Z");
+  let clockMs = clockBaseMs;
+  const clockNow = () => clockMs;
+  const clock = createPhaseClock({ now: clockNow, wallNow: clockNow });
+  assert.equal(clock.startedWallMs, clockBaseMs);
+  clockMs += 20;
+  clock.mark("worktreeSetup");
+  const childStartedAtMs = clockMs;
+  clockMs += 30;
+  const childFinishedAtMs = clockMs;
+  clock.mark("openCodeRun");
+  clockMs += 23;
+  const timings = clock.summary({ childStartedAtMs, childFinishedAtMs });
+  assert.deepEqual(timings.phases, { worktreeSetup: 20, openCodeRun: 30, report: 23 });
+  assert.equal(timings.totalMs, 73);
+  assert.deepEqual([timings.beforeAgentMs, timings.agentProcessMs, timings.afterAgentMs], [20, 30, 23]);
+  assert.match(formatPhaseTimings(timings), /^Timing ms: total=73 before-agent=20 agent-process=30 after-agent=23/);
+  assert.deepEqual(clock.summary({ childStartedAtMs, childFinishedAtMs }), timings);
+  clock.mark("report");
+  clockMs += 4;
+  assert.deepEqual(clock.summary().phases, { worktreeSetup: 20, openCodeRun: 30, report: 27 });
+  assert.equal(timings.phases.report, 23);
+});
+
 test("B-024/B-025: the phase clock partitions the job and the queue reports the agent process alone", async () => {
   const clock = createPhaseClock();
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -186,7 +211,7 @@ test("B-024/B-025: the phase clock partitions the job and the queue reports the 
   assert.ok(timings.phases.worktreeSetup >= 15, JSON.stringify(timings));
   assert.ok(timings.beforeAgentMs >= 15 && timings.agentProcessMs >= 25, JSON.stringify(timings));
   const sum = Object.values(timings.phases).reduce((total, ms) => total + ms, 0);
-  assert.ok(Math.abs(sum - timings.totalMs) <= 5, `phases ${sum} vs total ${timings.totalMs}`);
+  assert.equal(sum, timings.totalMs, `phases ${sum} vs total ${timings.totalMs}`);
   const text = formatPhaseTimings(timings);
   assert.match(text, /^Timing ms: total=\d+ before-agent=\d+ agent-process=\d+ after-agent=\d+/);
   assert.match(text, /worktreeSetup=\d+ \(git worktree add and checkpoint checks\)/);
