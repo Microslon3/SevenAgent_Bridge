@@ -23,8 +23,10 @@
 // closure of server.js stays inside server.js, lib/** and this list.
 
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { lstat, readdir, readFile, readlink } from "node:fs/promises";
 import path from "node:path";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 
 const LIB_PIN_ENV = "CODEX_OPENCODE_EXPECTED_LIB_SHA256";
 const SERVER_PIN_ENV = "CODEX_OPENCODE_EXPECTED_SERVER_SHA256";
@@ -63,6 +65,21 @@ async function digestDirectory(root, directory, { npmBinLinks = false } = {}) {
   await walk(directory);
   const files = [];
   const concurrency = 16;
+  if (npmBinLinks && process.platform !== "win32") {
+    // Cold starts and setup hash thousands of small dependency files. Avoid a chain of
+    // async operations per file on POSIX, yielding between blocks. On Windows parallel
+    // reads are faster. Every verification still reads the complete tree.
+    for (let index = 0; index < entries.length; index += concurrency) {
+      for (const { relative, absolute, link } of entries.slice(index, index + concurrency)) {
+        files.push({
+          path: relative,
+          sha256: sha256(link === undefined ? readFileSync(absolute) : `symlink\0${link}`),
+        });
+      }
+      if (index + concurrency < entries.length) await yieldToEventLoop();
+    }
+    return files.sort(byPath);
+  }
   for (let index = 0; index < entries.length; index += concurrency) {
     files.push(...await Promise.all(entries.slice(index, index + concurrency).map(async ({ relative, absolute, link }) => ({
       path: relative,
