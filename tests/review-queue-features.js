@@ -410,7 +410,7 @@ for (const key of ["br001-ordinary", "br001-suffix:requeue:1", "br001-nested:req
     for (let sequence = 1; sequence <= 3; sequence++) {
       const outcomes = await Promise.all([1, 2].map(() => __selfTest.internals.requeueQueueJob({ cwd: repo, jobId: predecessor })));
       const accepted = outcomes.filter((value) => value.ok);
-      assert.ok(accepted.length, JSON.stringify(outcomes));
+      assert.ok(accepted.length, JSON.stringify(outcomes.map(({ ok, errorType, record }) => ({ ok, errorType, jobId: record?.jobId }))));
       const successor = accepted[0].record.jobId;
       assert.notEqual(successor, predecessor, "a retry must never deduplicate to its predecessor");
       for (const value of accepted) assert.equal(value.record.jobId, successor, "concurrent callers share one successor");
@@ -424,7 +424,7 @@ for (const key of ["br001-ordinary", "br001-suffix:requeue:1", "br001-nested:req
       // Model a retry after admission succeeded but the predecessor receipt was lost.
       await patchSummary(predecessor, { requeuedAs: "", retryDecisionOutcome: "" });
       const repeated = await __selfTest.internals.requeueQueueJob({ cwd: repo, jobId: predecessor });
-      assert.equal(repeated.ok, true, JSON.stringify(repeated));
+      assert.equal(repeated.ok, true, JSON.stringify({ ok: repeated.ok, errorType: repeated.errorType, jobId: repeated.record?.jobId }));
       assert.equal(repeated.deduplicated, true);
       assert.equal(repeated.record.jobId, successor);
       assert.equal((await __selfTest.internals.requeueQueueJob({ cwd: repo, jobId: predecessor })).errorType, "requeue_already_requeued");

@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { createUsageBudgetLedger, resolveUsageBudget, usageBudgetJobKey, usageBudgetSchema, usageStep } from "../lib/usage-budget.js";
+import { createUsageBudgetLedger, resolveUsageBudget, startUsageBudgetAttempt, usageBudgetJobKey, usageBudgetSchema, usageStep } from "../lib/usage-budget.js";
+import { createEventParseMemo } from "../lib/opencode-run.js";
 import { retryFixture } from "./helpers/queue-retry-fixture.js";
 import { bindProviderRoutePolicy, ROUTE_ADAPTER } from "../lib/provider-route.js";
 
@@ -169,4 +170,44 @@ test("queue delivery with the same idempotency key cannot reset an exhausted log
   const withoutBudget = await resolveUsageBudget({ cwd: path.dirname(file), jobId: budgetId, project: undefined,
     statePath: () => file, openLockDb: async () => new DatabaseSync(file), closeDb: db => db.close() });
   assert.equal(withoutBudget?.errorType, "usage_budget_policy_changed");
+});
+
+test("usageStep accepts the memoized event parser for repeated step lines", () => {
+  const line = JSON.stringify({ type: "step_finish", sessionID: "ses_fixture", part: {
+    id: "prt_memo", tokens: { input: 10, output: 4, reasoning: 1, cache: { read: 2, write: 0 } }, cost: 0.000035,
+  } });
+  const reader = createEventParseMemo();
+  const cached = reader()(line);
+  const parseEvent = reader();
+
+  const calls = [];
+  const parsed = usageStep(line, input => {
+    const event = parseEvent(input);
+    calls.push(event);
+    return event;
+  });
+  assert.deepEqual(parsed, meter("prt_memo", 10, 4, 0.000035));
+  assert.equal(calls[0], cached);
+  assert.deepEqual(usageStep(line, reader()), parsed);
+});
+
+test("live and replayed usage reconcile an unterminated tail and retain a truncated reservation", async t => {
+  const { file } = await fixture(t);
+  const step = id => JSON.stringify({ type: "step_finish", sessionID: "root", part: {
+    id, tokens: { input: 3, output: 2 },
+  } });
+  for (const stdoutTruncated of [false, true]) {
+    const reader = createEventParseMemo();
+    const attempt = await startUsageBudgetAttempt({
+      jobId: "replay-" + stdoutTruncated, job: { limits: { totalTokens: 100 } }, settings: {},
+      openLockDb: () => new DatabaseSync(file), closeDb: db => db.close(),
+    }, route, reader);
+    assert.equal(attempt.active, true);
+    attempt.readLine(step("one"));
+    const stdout = step("one") + "\r\n" + step("two");
+    const { report, failure } = attempt.finish({ stdout, stdoutTruncated }, { ...route, sent: 2, accepted: 2 }, true);
+    assert.equal(failure, null);
+    assert.equal(report.spent.totalCount, 10);
+    assert.equal(report.held.totalCount, stdoutTruncated ? 90 : 0);
+  }
 });
