@@ -22,6 +22,7 @@ const { strict: assert } = await import("node:assert");
 const { __selfTest } = await import("../server.js");
 const { SkipTest, finishSkips } = await import("./skip-gate.js");
 const { builderFallbackEligible } = await import("../bin/builder-model-fallback.js");
+const { createCommandRuntime } = await import("../lib/run-command.js");
 const internals = __selfTest.internals;
 const hooks = __selfTest.hooks;
 
@@ -522,7 +523,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   const event = JSON.parse(line);
   if (event.type === "launch") {
     if (event.args.includes("--no-confirmation")) continue;
-    setTimeout(() => send({ type: "launched", payloadPid: process.pid }), 1500);
+    setTimeout(() => {
+      send({ type: "launched", payloadPid: process.pid });
+      if (event.args.includes("--finish-immediately")) {
+        send({ type: "exit", reason: "payload_closed", payloadExitCode: 0, treeTerminationConfirmed: true });
+        process.exit(0);
+      }
+    }, 1500);
   } else if (event.type === "terminate") {
     send({ type: "exit", reason: event.reason, payloadExitCode: null, treeTerminationConfirmed: true });
     process.exit(0);
@@ -545,13 +552,32 @@ for await (const line of createInterface({ input: process.stdin })) {
   assert.ok(activity[0] - started >= 1500, "activity must begin at launch confirmation");
   assert.ok(Date.now() - activity[0] >= 900, "the silent payload gets the full idle interval");
 
-  const missing = await internals.runSpawnCommand(process.execPath, ["--no-confirmation"], process.cwd(), 500, null, {
+  // A 500 ms execution budget cannot expire during the 1500 ms launch handshake.
+  const quick = await internals.runSpawnCommand(process.execPath, ["--finish-immediately"], process.cwd(), 500, null, {
     idleTimeoutMs: 900,
     supervisorScriptForTest: supervisorPath,
   });
-  assert.equal(missing.timedOut, true, "an unresponsive supervisor remains bounded");
+  assert.equal(quick.exitCode, 0);
+  assert.equal(quick.timedOut, false);
+  assert.equal(quick.idleTimedOut, false);
+  assert.ok(quick.payloadProcessId > 0);
+
+  // A missing acknowledgement is an infrastructure failure. Use a short supervisor budget.
+  const runtime = createCommandRuntime({
+    CONFIG: { ...internals.CONFIG, queueLeaseMs: 400 },
+    BRIDGE_RUNTIME_DIR: scratch,
+    PROCESS_SUPERVISOR_PATH: supervisorPath,
+  });
+  const missing = await runtime.runSpawnCommand(process.execPath, ["--no-confirmation"], process.cwd(), 500, null, {
+    idleTimeoutMs: 900,
+  });
+  assert.equal(missing.exitCode, "process_supervisor_launch_timeout");
+  assert.equal(missing.supervisorErrorType, "process_supervisor_launch_timeout");
+  assert.match(missing.stderr, /did not acknowledge the payload launch/);
+  assert.equal(missing.timedOut, false, "an unconfirmed launch is not an agent timeout");
   assert.equal(missing.idleTimedOut, false, "an unconfirmed launch is not a silent payload");
-  assert.equal(missing.exitCode, 124);
+  assert.equal(missing.treeTerminationConfirmed, false);
+  assert.equal(missing.processTreeUnconfirmed, true, "containment stays conservative without a launch acknowledgement");
 });
 
 test("B-046: the idle result is reported like a timeout but named agent_idle_timeout", () => {
