@@ -66,7 +66,7 @@ function section(start, end) {
 
 test("V2 fingerprints all executable bytes even with the same size and restored mtime", async t => {
   const fingerprint = runInNewContext(section("async function v2ExecutableFingerprint(", "async function attestationFingerprint(")
-    + "\nv2ExecutableFingerprint", { lstat, open, createHash, Buffer });
+    + "\nv2ExecutableFingerprint", { lstat, open, createHash, Buffer, process });
   const root = await mkdtemp(path.join(tmpdir(), "v2-executable-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const file = path.join(root, "fixture");
@@ -75,11 +75,13 @@ test("V2 fingerprints all executable bytes even with the same size and restored 
   await writeFile(file, bytes);
   await utimes(file, time, time);
   const first = await fingerprint(file);
+  assert.ok(first, "a stable regular file must have a fingerprint");
   assert.equal(first.at(-1), createHash("sha256").update(bytes).digest("hex"));
   bytes[bytes.length - 1]++;
   await writeFile(file, bytes);
   await utimes(file, time, time);
   const second = await fingerprint(file);
+  assert.ok(second, "a stable rewrite must have a new fingerprint");
   assert.deepEqual(first.slice(0, -1), second.slice(0, -1));
   assert.notEqual(first.at(-1), second.at(-1));
   assert.equal(await fingerprint(root), null);

@@ -866,8 +866,13 @@ async function v2ExecutableFingerprint(file) {
       hash.update(buffer.subarray(0, bytesRead));
       remaining -= bytesRead;
     }
-    const sameFile = details => ["dev", "ino", "mode", "size", "mtimeMs", "ctimeMs"].every(k => details[k] === before[k]);
-    if (!sameFile(await handle.stat()) || !sameFile(await lstat(file))) return null;
+    const sameFile = details => ["ino", "mode", "size", "mtimeMs", "ctimeMs"].every(k => details[k] === before[k]);
+    const opened = await handle.stat();
+    const after = await lstat(file);
+    // On Windows Node 22.13 reports dev=0 for lstat but a volume ID for fstat.
+    const knownDevice = process.platform !== "win32" || before.dev !== 0;
+    if (!sameFile(opened) || !sameFile(after) || before.dev !== after.dev
+      || (knownDevice && before.dev !== opened.dev)) return null;
     return [before.mode, before.size, before.mtimeMs, hash.digest("hex")];
   } finally { await handle.close(); }
 }
