@@ -291,10 +291,19 @@ try {
     }
   });
 
+  // Windows rejects quotes and tabs in filenames. Git quotes DEL as \177 even with
+  // core.quotePath=false, so the preview must still decode a real quoted header.
+  const windows = process.platform === "win32";
+  function expectedQuotedHeader(file) {
+    const escaped = file.replaceAll('"', '\\"').replaceAll("\t", "\\t").replaceAll("\x7f", "\\177");
+    return `diff --git "a/${escaped}" "b/${escaped}"`;
+  }
+
   await test("F5 text preview metadata matches authoritative changedFiles for quoted paths", async () => {
-    if (process.platform === "win32") throw new SkipTest("Git for Windows refuses quotes and control characters in paths", { optional: true });
     const root = repo("f5-text-preview");
-    const files = ['out/new "café".txt', "out/tab\tfile.txt"];
+    const files = windows
+      ? ["out/new \x7fcafé.txt", "out/tab\x7ffile.txt"]
+      : ['out/new "café".txt', "out/tab\tfile.txt"];
     const worktreePath = textWorktree(root, "f5-text-source", Object.fromEntries(files.map((file) => [file, "preview text\n"])));
     const head = git(root, "rev-parse", "HEAD");
     const preview = await integratePatchSerially({ cwd: root, worktreePath, allowedEdits: ["out"], validationCommand: "git diff --check", cleanupAfterSuccess: false, dryRun: true });
@@ -303,6 +312,7 @@ try {
     assert.deepEqual(preview.patchFiles.map((file) => file.path), preview.changedFiles);
     assert.deepEqual(preview.patchFiles, files.map((file) => ({ path: file, created: true, deleted: false, binary: false })));
     assert.match(preview.patchPreview, /^diff --git "a\//m, "the fixture must produce quoted text headers");
+    assert.deepEqual(preview.patchPreview.split("\n").filter((line) => line.startsWith("diff --git ")), files.map(expectedQuotedHeader));
     assert.equal(preview.patchStat, diffStatFromPatch(preview.patchPreview));
     assert.equal(preview.previewReceipt.patchSha256, preview.patchSha256);
     assert.equal(git(root, "rev-parse", "HEAD"), head);
@@ -311,9 +321,10 @@ try {
   });
 
   await test("F5 two-item text preview metadata retains authoritative item attribution", async () => {
-    if (process.platform === "win32") throw new SkipTest("Git for Windows refuses quotes and control characters in paths", { optional: true });
     const root = repo("f5-batch-preview");
-    const files = ['out/alpha/new "café".txt', "out/beta/tab\tfile.txt"];
+    const files = windows
+      ? ["out/alpha/new \x7fcafé.txt", "out/beta/tab\x7ffile.txt"]
+      : ['out/alpha/new "café".txt', "out/beta/tab\tfile.txt"];
     const items = files.map((file, index) => ({
       worktreePath: textWorktree(root, `f5-batch-source-${index + 1}`, { [file]: "batch text\n" }),
       allowedEdits: [index === 0 ? "out/alpha" : "out/beta"],
@@ -329,6 +340,7 @@ try {
     const lines = preview.patchPreview.split("\n");
     for (const item of preview.batchItems) {
       const itemPatch = lines.slice(item.patchLineStart - 1, item.patchLineStart - 1 + item.patchLineCount).join("\n");
+      assert.equal(itemPatch.split("\n", 1)[0], expectedQuotedHeader(files[item.index - 1]));
       assert.deepEqual(patchFileEntries(itemPatch).map((file) => file.path), item.changedFiles);
       assert.deepEqual(preview.patchFiles.filter((file) => item.changedFiles.includes(file.path)).map((file) => file.path), item.changedFiles);
     }
@@ -340,21 +352,19 @@ try {
   });
 
   await test("R-154 a binary hunk for a quoted path is rejected in the integration preview", async () => {
-    // Git for Windows refuses a quote in a path (git apply: invalid path), which fails the preview
-    // before the binary gate; the header parser above is the coverage there.
-    if (process.platform === "win32") throw new SkipTest("Git for Windows refuses a quote in a path", { optional: true });
+    const binaryPath = windows ? "we\x7fird.py" : 'we"ird.py';
     const root = repo("r154");
     const base = git(root, "rev-parse", "HEAD").trim();
     const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: Buffer.from("bin\0ary\n") }).toString().trim();
     git(root, "read-tree", "HEAD");
-    git(root, "-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", `100644,${blob},we"ird.py`);
+    git(root, "update-index", "--add", "--cacheinfo", `100644,${blob},${binaryPath}`);
     const tree = git(root, "write-tree").trim();
     const commit = git(root, "commit-tree", tree, "-p", base, "-m", "quoted binary").trim();
     git(root, "branch", "feature", commit);
     git(root, "read-tree", "HEAD");
     const patch = git(root, "diff", "--binary", "--no-renames", `${base}..feature`);
-    assert.match(patch, /^diff --git "a\/we\\"ird\.py" "b\/we\\"ird\.py"/, "the fixture must produce a quoted header");
-    const preview = await integratePatchSerially({ cwd: root, branch: "feature", allowedEdits: ['we"ird.py'], validationCommand: "git diff --check", dryRun: true });
+    assert.equal(patch.split("\n", 1)[0], expectedQuotedHeader(binaryPath), "the fixture must produce a quoted header");
+    const preview = await integratePatchSerially({ cwd: root, branch: "feature", allowedEdits: [binaryPath], validationCommand: "git diff --check", dryRun: true });
     assert.equal(preview.errorType, "integration_preview_unreadable_text_file", JSON.stringify(preview));
     assert.equal(preview.previewReceipt, null);
   });
