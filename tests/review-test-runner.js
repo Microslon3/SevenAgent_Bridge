@@ -203,6 +203,37 @@ test("the canonical supervisor self-test runs after parallel children close with
   assert.match(await readFile(supervisorResult.log, "utf8"), /Process supervisor self-test passed\./);
 });
 
+test("the setup CLI schedules exclusively with its original timeout after parallel children close", async () => {
+  const packageJson = JSON.parse(await readFile(path.join(ROOT, "package.json"), "utf8"));
+  const setupCommands = parseCommandChain(packageJson.scripts["test:commands"])
+    .filter(entry => entry.argv.includes("tests/review-setup-cli.js") && entry.argv[0] !== "--check");
+  assert.equal(setupCommands.length, 1, "The canonical chain must contain exactly one setup CLI execution.");
+  const [setupCommand] = setupCommands;
+  assert.equal(setupCommand.lane, "exclusive");
+  assert.equal(setupCommand.timeoutMs, 900_000);
+  const setupSyntax = parseCommandChain("node --check tests/review-setup-cli.js")[0];
+  assert.equal(setupSyntax.lane, "syntax");
+  assert.equal(setupSyntax.timeoutMs, 900_000);
+  // Use the canonical scheduling policy with a small child in place of the installer.
+  const events = path.join(scratch, "setup-events.jsonl");
+  const commands = [
+    { ...setupCommand, index: 0, argv: [script, events, "setup-fixture", "0"] },
+    command(1, [script, events, "parallel-a", "0"]),
+    command(2, [script, events, "parallel-b", "0"]),
+    command(3, [script, events, "after-setup", "0"], "exclusive"),
+  ];
+  const report = await runTestCommands({ commands, cwd: ROOT, env: await environment("setup-temp"),
+    logRoot: path.join(scratch, "setup-logs"), jobs: 3 });
+  assert.equal(report.failed, 0, JSON.stringify(report.results.filter(entry => entry.status !== "passed")));
+  assert.equal(report.passed, 4);
+  const [setupResult, first, second, following] = report.results;
+  assert.equal(setupResult.timeoutMs, 900_000);
+  for (const parallel of [first, second])
+    assert.ok(Date.parse(parallel.finishedAt) <= Date.parse(setupResult.startedAt), "A parallel child overlapped the setup CLI.");
+  assert.ok(Date.parse(setupResult.finishedAt) <= Date.parse(following.startedAt), "The setup CLI overlapped the next exclusive job.");
+  assert.match(await readFile(setupResult.log, "utf8"), /fixture stdout setup-fixture/);
+});
+
 test("run-owned TEMP and native profiles stay outside Git while log reports remain in the checkout", async () => {
   const root = await createTestFixtureRoot();
   try {
