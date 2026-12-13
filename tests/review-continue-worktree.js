@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createLockPlanRuntime } from "../lib/lock-plan.js";
+import { confirmedQueueOwnerExit } from "../lib/provider-lease-recovery.js";
 
 if (!process.argv.includes("--self-test")) process.argv.push("--self-test");
 const root = await mkdtemp(path.join(tmpdir(), "review-continue-worktree-"));
@@ -132,8 +133,9 @@ async function verifyOrphanWorktreeRecovery({ rootAlive }) {
   const cwd = await repo("orphan-tree");
   const source = await retained(cwd);
   const owner = "orphan-tree-owner";
-  const { stdout } = await execFileAsync(process.execPath, ["-p", "process.pid"], { windowsHide: true });
-  const previousPid = Number(stdout.trim());
+  // Issue #47: a freshly exited helper PID can be reused by Windows; model an absent owner instead.
+  const previousPid = 0x7fffffff;
+  assert.throws(() => process.kill(previousPid, 0), { code: "ESRCH" });
   const previousSession = "a".repeat(64);
   const previousInstance = `${previousPid}-${Date.now()}-${previousSession}`;
   const expiredAt = new Date(Date.now() - I.CONFIG.queueStaleAfterMs - 1000).toISOString();
@@ -188,7 +190,17 @@ async function verifyOrphanWorktreeRecovery({ rootAlive }) {
     await writeFile(receipt, "incomplete");
     await I.reconcileQueueStateAtStartup();
     assert.equal((await artifact(cwd, source.worktreePath)).status, "in_use");
+    // A receipt naming the still-live current process cannot prove the old tree drained.
+    const liveReceipt = path.join(receipts, `queue-${process.pid}-${previousSession}.empty`);
+    await writeFile(liveReceipt, "");
+    const liveInstance = `${process.pid}-${Date.now()}-${previousSession}`;
+    assert.equal(confirmedQueueOwnerExit(I.effectiveBridgeStateDirectory(), liveInstance, process.pid), false);
+    await I.reconcileQueueStateAtStartup();
+    assert.notEqual(await database(cwd, db => db.prepare("SELECT 1 FROM locks WHERE run_id = ?").get(held.lock.id)), undefined);
+    assert.equal((await artifact(cwd, source.worktreePath)).status, "in_use");
+    await rm(liveReceipt, { force: true });
     await writeFile(receipt, "");
+    assert.equal(confirmedQueueOwnerExit(I.effectiveBridgeStateDirectory(), previousInstance, previousPid), true);
     await I.reconcileQueueStateAtStartup();
     await rm(receipt);
     await I.reconcileQueueStateAtStartup();

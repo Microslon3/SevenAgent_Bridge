@@ -102,6 +102,51 @@ test("npm-style nested command links bind both the link and its local target", {
   await assert.rejects(buildRuntimePins(scratch, {}), /Symbolic links and junctions are not allowed in node_modules/);
 });
 
+test("dependency digest matches an independent known digest across read batches", async (t) => {
+  const scratch = await scratchDirectory("bridge-launch-digest-batches-");
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  await mkdir(path.join(scratch, "bin"));
+  for (const relative of ["package.json", "package-lock.json", "bin/lib-digest.js"]) {
+    await cp(path.join(root, relative), path.join(scratch, relative));
+  }
+  // Span three read batches and mix paths in creation order.
+  const fixture = Array.from({ length: 40 }, (_, index) => (
+    `node_modules/${["zeta", "alpha", "mid", "nested/deep", "bin"][index % 5]}/file-${String(39 - index).padStart(2, "0")}.js`));
+  const contents = new Map(fixture.map((relative, index) => [relative, Buffer.from(`module.exports = ${index};\n`)]));
+  for (const relative of fixture) {
+    const file = path.join(scratch, ...relative.split("/"));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, contents.get(relative));
+  }
+  const knownDigest = () => sha256([...contents.keys()].sort()
+    .map((relative) => `${relative}\0${sha256(contents.get(relative))}\n`).join(""));
+  const pinned = async () => JSON.parse(await buildRuntimePins(scratch, {})).nodeModules;
+
+  const original = knownDigest();
+  assert.equal(await pinned(), original);
+
+  // Same-length edits in the last sorted block change the digest without changing file sizes.
+  const last = [...fixture].sort().slice(-3);
+  for (const relative of last) {
+    const file = path.join(scratch, ...relative.split("/"));
+    const bytes = Buffer.from(contents.get(relative).toString().replace("module.exports", "module.exportz"));
+    assert.equal(bytes.length, contents.get(relative).length);
+    contents.set(relative, bytes);
+    await writeFile(file, bytes);
+  }
+  const edited = knownDigest();
+  assert.notEqual(edited, original);
+  assert.equal(await pinned(), edited);
+
+  // A removal drops the entry instead of leaving a stale digest input.
+  const removed = last[0];
+  await rm(path.join(scratch, ...removed.split("/")));
+  contents.delete(removed);
+  const afterRemoval = knownDigest();
+  assert.notEqual(afterRemoval, edited);
+  assert.equal(await pinned(), afterRemoval);
+});
+
 test("development without pins still serves MCP", async (t) => {
   const scratch = await scratchDirectory("bridge-launch-dev-");
   t.after(() => rm(scratch, { recursive: true, force: true }));
