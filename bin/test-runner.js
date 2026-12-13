@@ -24,6 +24,8 @@ const EXCLUSIVE_FILES = new Set([
   "review-flex-fallback.js",
   "review-test-runner.js", "review-flex-auto-integrate.js",
   "review-flex-self-check.js", "review-flex-queue-worker.js",
+  // Repeated cold installs and integrity checks contend with parallel Git suites (#51).
+  "review-setup-cli.js",
   // Native process snapshots and containment deadlines must not compete with
   // the runner's parallel Git/worker fixtures. Keep the supervisor's budgets intact.
   "process-supervisor.js",
